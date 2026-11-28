@@ -1,0 +1,512 @@
+import express from "express";
+import multer from "multer";
+import path from "path";
+import fs from "fs";
+import crypto from "crypto";
+import dotenv from "dotenv";
+import { createServer as createViteServer } from "vite";
+
+import type { StudioSettings, VideoJob } from "./server/types.ts";
+import {
+  AVAILABLE_VOICES,
+  generateTtsAudio,
+  getMediaInfo,
+} from "./server/ttsEngine.ts";
+import {
+  buildTranslationPrompt,
+  parseTranslatedScript,
+  translatePartsWithGemini,
+} from "./server/geminiService.ts";
+import {
+  detectDialogueSplits,
+  generateSampleChineseVideo,
+  renderDubbedClip,
+  transcribePartsParallel,
+} from "./server/videoProcessor.ts";
+
+dotenv.config();
+
+const PORT = 3000;
+const WORKSPACE_DIR = path.resolve(process.cwd(), "workspace");
+fs.mkdirSync(WORKSPACE_DIR, { recursive: true });
+
+const JOBS = new Map<string, VideoJob>();
+
+function isValidJobId(id: string): boolean {
+  return /^[a-f0-9]{8}$/.test(id);
+}
+
+function resolveConfinedPath(baseDir: string, ...segments: string[]): string {
+  const base = path.resolve(baseDir);
+  const resolved = path.resolve(base, ...segments);
+  if (resolved !== base && !resolved.startsWith(base + path.sep)) {
+    throw new Error("Invalid path boundary");
+  }
+  return resolved;
+}
+
+const upload = multer({
+  dest: path.join(WORKSPACE_DIR, "_uploads"),
+  limits: { fileSize: 1024 * 1024 * 1024 }, // 1 GB max
+});
+
+async function startServer() {
+  const app = express();
+  app.use(express.json({ limit: "10mb" }));
+
+  // Voices list
+  app.get("/api/voices", (_req, res) => {
+    res.json({ voices: AVAILABLE_VOICES });
+  });
+
+  // Synthesize real voice sample
+  app.post("/api/voices/sample", async (req, res) => {
+    try {
+      const voiceId = String(req.body?.voiceId || "my-MM-ThihaNeural");
+      const speed = Math.max(0.8, Math.min(1.4, Number(req.body?.speed || 1.0)));
+      const voice = AVAILABLE_VOICES.find((v) => v.id === voiceId);
+      if (!voice) {
+        res.status(400).json({ error: "Unknown voice ID" });
+        return;
+      }
+
+      const sampleDir = resolveConfinedPath(WORKSPACE_DIR, "_samples");
+      fs.mkdirSync(sampleDir, { recursive: true });
+      const wavPath = resolveConfinedPath(
+        sampleDir,
+        `sample_${crypto.randomUUID().slice(0, 8)}.wav`
+      );
+
+      await generateTtsAudio(voice.sampleText, voice.id, wavPath, speed);
+      const audioBuf = fs.readFileSync(wavPath);
+      fs.rmSync(wavPath, { force: true });
+
+      res.setHeader("Content-Type", "audio/wav");
+      res.send(audioBuf);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to synthesize sample";
+      res.status(500).json({ error: msg });
+    }
+  });
+
+  // Upload long-form video
+  app.post("/api/upload", upload.single("file"), async (req, res) => {
+    try {
+      if (!req.file) {
+        res.status(400).json({ error: "No video file uploaded" });
+        return;
+      }
+      const ext = path.extname(req.file.originalname).toLowerCase();
+      const allowedExts = [".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v"];
+      const safeExt = allowedExts.includes(ext) ? ext : ".mp4";
+
+      const jobId = crypto.randomBytes(4).toString("hex");
+      const jobDir = resolveConfinedPath(WORKSPACE_DIR, jobId);
+      fs.mkdirSync(jobDir, { recursive: true });
+
+      const videoPath = resolveConfinedPath(jobDir, `source${safeExt}`);
+      fs.renameSync(req.file.path, videoPath);
+
+      const info = await getMediaInfo(videoPath);
+      const safeName = path.basename(req.file.originalname);
+
+      const job: VideoJob = {
+        jobId,
+        filename: safeName,
+        videoPath,
+        jobDir,
+        width: info.width,
+        height: info.height,
+        duration: Number(info.duration.toFixed(2)),
+        parts: [],
+      };
+      JOBS.set(jobId, job);
+
+      res.json({
+        jobId,
+        filename: job.filename,
+        width: job.width,
+        height: job.height,
+        duration: job.duration,
+        videoUrl: `/api/video/${jobId}`,
+      });
+    } catch (err) {
+      if (req.file?.path) fs.rmSync(req.file.path, { force: true });
+      const msg = err instanceof Error ? err.message : "Video upload failed";
+      res.status(500).json({ error: msg });
+    }
+  });
+
+  // Generate 1-click Chinese sample drama clip for immediate preview testing
+  app.post("/api/sample-video", async (_req, res) => {
+    try {
+      const jobId = crypto.randomBytes(4).toString("hex");
+      const jobDir = resolveConfinedPath(WORKSPACE_DIR, jobId);
+      fs.mkdirSync(jobDir, { recursive: true });
+
+      const videoPath = resolveConfinedPath(jobDir, "source.mp4");
+      await generateSampleChineseVideo(videoPath);
+      const info = await getMediaInfo(videoPath);
+
+      const job: VideoJob = {
+        jobId,
+        filename: "chinese_drama_sample.mp4",
+        videoPath,
+        jobDir,
+        width: info.width,
+        height: info.height,
+        duration: Number(info.duration.toFixed(2)),
+        parts: [],
+      };
+      JOBS.set(jobId, job);
+
+      res.json({
+        jobId,
+        filename: job.filename,
+        width: job.width,
+        height: job.height,
+        duration: job.duration,
+        videoUrl: `/api/video/${jobId}`,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to generate sample video";
+      res.status(500).json({ error: msg });
+    }
+  });
+
+  // Upload optional channel logo or background music
+  app.post(
+    "/api/upload-asset/:jobId/:type",
+    upload.single("file"),
+    (req, res) => {
+      try {
+        const { jobId, type } = req.params;
+        if (!isValidJobId(jobId) || (type !== "logo" && type !== "bgm")) {
+          if (req.file?.path) fs.rmSync(req.file.path, { force: true });
+          res.status(400).json({ error: "Invalid job or asset type" });
+          return;
+        }
+        const job = JOBS.get(jobId);
+        if (!job || !req.file) {
+          if (req.file?.path) fs.rmSync(req.file.path, { force: true });
+          res.status(404).json({ error: "Job or file not found" });
+          return;
+        }
+
+        const ext = path.extname(req.file.originalname).toLowerCase() || (type === "logo" ? ".png" : ".mp3");
+        const destPath = resolveConfinedPath(job.jobDir, `${type}${ext}`);
+        fs.renameSync(req.file.path, destPath);
+
+        if (type === "logo") {
+          job.logoPath = destPath;
+        } else {
+          job.bgmPath = destPath;
+        }
+
+        res.json({
+          ok: true,
+          assetUrl: `/api/asset/${jobId}/${type}?t=${Date.now()}`,
+          filename: path.basename(req.file.originalname),
+        });
+      } catch (err) {
+        if (req.file?.path) fs.rmSync(req.file.path, { force: true });
+        const msg = err instanceof Error ? err.message : "Asset upload failed";
+        res.status(500).json({ error: msg });
+      }
+    }
+  );
+
+  // Stream uploaded source video
+  app.get("/api/video/:jobId", (req, res) => {
+    const { jobId } = req.params;
+    if (!isValidJobId(jobId)) {
+      res.status(400).json({ error: "Invalid job ID" });
+      return;
+    }
+    const job = JOBS.get(jobId);
+    if (!job || !fs.existsSync(job.videoPath)) {
+      res.status(404).json({ error: "Video not found" });
+      return;
+    }
+    res.sendFile(path.resolve(job.videoPath));
+  });
+
+  // Stream logo asset
+  app.get("/api/asset/:jobId/:type", (req, res) => {
+    const { jobId, type } = req.params;
+    if (!isValidJobId(jobId)) {
+      res.status(400).json({ error: "Invalid job ID" });
+      return;
+    }
+    const job = JOBS.get(jobId);
+    const assetPath = type === "logo" ? job?.logoPath : job?.bgmPath;
+    if (!job || !assetPath || !fs.existsSync(assetPath)) {
+      res.status(404).json({ error: "Asset not found" });
+      return;
+    }
+    res.sendFile(path.resolve(assetPath));
+  });
+
+  // Auto-detect silence cuts and split into dialogue parts
+  app.post("/api/split/:jobId", async (req, res) => {
+    try {
+      const { jobId } = req.params;
+      if (!isValidJobId(jobId)) {
+        res.status(400).json({ error: "Invalid job ID" });
+        return;
+      }
+      const job = JOBS.get(jobId);
+      if (!job) {
+        res.status(404).json({ error: "Job not found" });
+        return;
+      }
+
+      const minSilence = Math.max(0.8, Math.min(8.0, Number(req.body?.minSilence ?? 3.0)));
+      const breathing = Math.max(0.2, Math.min(2.5, Number(req.body?.breathing ?? 1.0)));
+
+      const parts = await detectDialogueSplits(
+        job.videoPath,
+        minSilence,
+        "-35dB",
+        breathing
+      );
+      job.parts = parts;
+      res.json({ parts });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to split video";
+      res.status(500).json({ error: msg });
+    }
+  });
+
+  // Parallel transcription via Gemini 3.5 Transcribe
+  app.post("/api/transcribe/:jobId", async (req, res) => {
+    try {
+      const { jobId } = req.params;
+      if (!isValidJobId(jobId)) {
+        res.status(400).json({ error: "Invalid job ID" });
+        return;
+      }
+      const job = JOBS.get(jobId);
+      if (!job || job.parts.length === 0) {
+        res.status(404).json({ error: "No dialogue parts found" });
+        return;
+      }
+
+      const language = String(req.body?.language || "zh");
+      const workers = Math.max(1, Math.min(4, Number(req.body?.workers || 3)));
+      const tmpWavDir = resolveConfinedPath(job.jobDir, "tmp_wav");
+
+      const results = await transcribePartsParallel(
+        job.parts,
+        job.videoPath,
+        tmpWavDir,
+        language,
+        workers
+      );
+
+      for (const part of job.parts) {
+        if (results[part.id] !== undefined) {
+          part.sourceText = results[part.id];
+        }
+      }
+
+      res.json({ parts: job.parts });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Transcription failed";
+      res.status(500).json({ error: msg });
+    }
+  });
+
+  // Build Copy All (+AI) prompt
+  app.get("/api/copy-prompt/:jobId", (req, res) => {
+    const { jobId } = req.params;
+    if (!isValidJobId(jobId)) {
+      res.status(400).json({ error: "Invalid job ID" });
+      return;
+    }
+    const job = JOBS.get(jobId);
+    if (!job) {
+      res.status(404).json({ error: "Job not found" });
+      return;
+    }
+    res.json({ prompt: buildTranslationPrompt(job.parts) });
+  });
+
+  // Parse Paste All translated script
+  app.post("/api/paste-translation/:jobId", (req, res) => {
+    const { jobId } = req.params;
+    if (!isValidJobId(jobId)) {
+      res.status(400).json({ error: "Invalid job ID" });
+      return;
+    }
+    const job = JOBS.get(jobId);
+    if (!job) {
+      res.status(404).json({ error: "Job not found" });
+      return;
+    }
+
+    const rawText = String(req.body?.rawText || "");
+    const parsed = parseTranslatedScript(rawText);
+    let matchedCount = 0;
+
+    for (const part of job.parts) {
+      if (parsed[part.id]) {
+        part.translatedText = parsed[part.id];
+        matchedCount++;
+      }
+    }
+    res.json({ parts: job.parts, matchedCount });
+  });
+
+  // Server-side Auto-Translate via Gemini 4 Hydrogen
+  app.post("/api/translate-gemini/:jobId", async (req, res) => {
+    try {
+      const { jobId } = req.params;
+      if (!isValidJobId(jobId)) {
+        res.status(400).json({ error: "Invalid job ID" });
+        return;
+      }
+      const job = JOBS.get(jobId);
+      if (!job || job.parts.length === 0) {
+        res.status(404).json({ error: "No dialogue parts found" });
+        return;
+      }
+
+      const { parsed } = await translatePartsWithGemini(job.parts);
+      for (const part of job.parts) {
+        if (parsed[part.id]) {
+          part.translatedText = parsed[part.id];
+        }
+      }
+      res.json({ parts: job.parts });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Translation failed";
+      res.status(500).json({ error: msg });
+    }
+  });
+
+  // Update a single part's script text
+  app.post("/api/update-part/:jobId/:partId", (req, res) => {
+    const { jobId, partId } = req.params;
+    if (!isValidJobId(jobId)) {
+      res.status(400).json({ error: "Invalid job ID" });
+      return;
+    }
+    const job = JOBS.get(jobId);
+    const idNum = Number(partId);
+    const part = job?.parts.find((p) => p.id === idNum);
+    if (!part) {
+      res.status(404).json({ error: "Part not found" });
+      return;
+    }
+    if (typeof req.body?.sourceText === "string") {
+      part.sourceText = req.body.sourceText;
+    }
+    if (typeof req.body?.translatedText === "string") {
+      part.translatedText = req.body.translatedText;
+    }
+    res.json({ part });
+  });
+
+  // Render a single clip with TTS + Audio-Video Auto-Sync + Blur + Auto-Scale Subtitle
+  app.post("/api/render-part/:jobId/:partId", async (req, res) => {
+    try {
+      const { jobId, partId } = req.params;
+      if (!isValidJobId(jobId)) {
+        res.status(400).json({ error: "Invalid job ID" });
+        return;
+      }
+      const job = JOBS.get(jobId);
+      const idNum = Number(partId);
+      const part = job?.parts.find((p) => p.id === idNum);
+      if (!job || !part) {
+        res.status(404).json({ error: "Part not found" });
+        return;
+      }
+
+      if (typeof req.body?.sourceText === "string") {
+        part.sourceText = req.body.sourceText;
+      }
+      if (typeof req.body?.translatedText === "string") {
+        part.translatedText = req.body.translatedText;
+      }
+
+      const settings = req.body?.settings as StudioSettings;
+      if (!settings) {
+        res.status(400).json({ error: "Missing studio settings" });
+        return;
+      }
+
+      const rendersDir = resolveConfinedPath(job.jobDir, "renders");
+      const { syncInfo } = await renderDubbedClip(
+        job.videoPath,
+        part,
+        rendersDir,
+        settings,
+        job.width,
+        job.height,
+        job.logoPath,
+        job.bgmPath
+      );
+
+      part.syncInfo = syncInfo;
+      part.renderedUrl = `/api/download/${jobId}/${idNum}?t=${Date.now()}`;
+      res.json({ part });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Clip render failed";
+      res.status(500).json({ error: msg });
+    }
+  });
+
+  // Stream or download rendered clip
+  app.get("/api/download/:jobId/:partId", (req, res) => {
+    const { jobId, partId } = req.params;
+    const idNum = Number(partId);
+    if (!isValidJobId(jobId) || !Number.isInteger(idNum) || idNum <= 0) {
+      res.status(400).json({ error: "Invalid request" });
+      return;
+    }
+    const job = JOBS.get(jobId);
+    if (!job) {
+      res.status(404).json({ error: "Job not found" });
+      return;
+    }
+
+    const filePath = resolveConfinedPath(
+      job.jobDir,
+      "renders",
+      `rendered_part_${idNum}.mp4`
+    );
+    if (!fs.existsSync(filePath)) {
+      res.status(404).json({ error: "Rendered clip not found" });
+      return;
+    }
+
+    if (req.query.download === "1") {
+      res.download(filePath, `kg_recap_part_${idNum}.mp4`);
+    } else {
+      res.sendFile(filePath);
+    }
+  });
+
+  // Vite dev middleware or static dist serving
+  if (process.env.NODE_ENV === "production") {
+    const distDir = path.resolve(process.cwd(), "dist");
+    app.use(express.static(distDir));
+    app.get("/{*path}", (_req, res) => {
+      res.sendFile(path.join(distDir, "index.html"));
+    });
+  } else {
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: "spa",
+    });
+    app.use(vite.middlewares);
+  }
+
+  app.listen(PORT, "0.0.0.0", () => {
+    console.log(`KG Recap Studio running at http://0.0.0.0:${PORT}`);
+  });
+}
+
+startServer();

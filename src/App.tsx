@@ -1,0 +1,401 @@
+import React, { useEffect, useRef, useState } from "react";
+import { Loader2, AlertCircle, X } from "lucide-react";
+import {
+  DEFAULT_SETTINGS,
+  type DialoguePart,
+  type StudioSettings,
+  type VideoJobInfo,
+  type VoiceOption,
+} from "./types/studio";
+import { StudioPreview } from "./components/StudioPreview";
+import { SettingsSidebar } from "./components/SettingsSidebar";
+import { DialogueSplitsView } from "./components/DialogueSplitsView";
+import { TranslationSyncView } from "./components/TranslationSyncView";
+
+type WorkflowTab = "studio" | "splits" | "sync";
+
+export default function App() {
+  const [activeTab, setActiveTab] = useState<WorkflowTab>("studio");
+  const [job, setJob] = useState<VideoJobInfo | null>(null);
+  const [parts, setParts] = useState<DialoguePart[]>([]);
+  const [voices, setVoices] = useState<VoiceOption[]>([]);
+  const [settings, setSettings] = useState<StudioSettings>(DEFAULT_SETTINGS);
+  const [logoUrl, setLogoUrl] = useState<string | null>(null);
+  const [bgmFilename, setBgmFilename] = useState<string | null>(null);
+
+  const [busyMessage, setBusyMessage] = useState<string>("");
+  const [errorMessage, setErrorMessage] = useState<string>("");
+  const [renderingId, setRenderingId] = useState<number | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    fetch("/api/voices")
+      .then((r) => r.json())
+      .then((d) => {
+        if (Array.isArray(d.voices)) setVoices(d.voices);
+      })
+      .catch(() => {});
+  }, []);
+
+  const updateSetting = <K extends keyof StudioSettings>(
+    key: K,
+    value: StudioSettings[K]
+  ) => {
+    setSettings((prev) => ({ ...prev, [key]: value }));
+  };
+
+  const handleUploadVideo = async (file: File) => {
+    setErrorMessage("");
+    setBusyMessage(`Uploading ${file.name}...`);
+    const form = new FormData();
+    form.append("file", file);
+    try {
+      const res = await fetch("/api/upload", { method: "POST", body: form });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Upload failed");
+      setJob(data);
+      setParts([]);
+      setLogoUrl(null);
+      setBgmFilename(null);
+      setActiveTab("studio");
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : "Upload failed");
+    } finally {
+      setBusyMessage("");
+    }
+  };
+
+  const handleLoadSampleVideo = async () => {
+    setErrorMessage("");
+    setBusyMessage("Generating 14s Chinese dialogue sample clip...");
+    try {
+      const res = await fetch("/api/sample-video", { method: "POST" });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Failed to create sample clip");
+      setJob(data);
+      setParts([]);
+      setLogoUrl(null);
+      setBgmFilename(null);
+      setActiveTab("studio");
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : "Failed to load sample");
+    } finally {
+      setBusyMessage("");
+    }
+  };
+
+  const handleUploadAsset = async (type: "logo" | "bgm", file: File) => {
+    if (!job) return;
+    setErrorMessage("");
+    setBusyMessage(`Uploading ${type === "logo" ? "channel logo" : "background music"}...`);
+    const form = new FormData();
+    form.append("file", file);
+    try {
+      const res = await fetch(`/api/upload-asset/${job.jobId}/${type}`, {
+        method: "POST",
+        body: form,
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Asset upload failed");
+      if (type === "logo") {
+        setLogoUrl(data.assetUrl);
+      } else {
+        setBgmFilename(data.filename);
+      }
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : "Asset upload failed");
+    } finally {
+      setBusyMessage("");
+    }
+  };
+
+  const handleSplit = async (minSilence = 3.0, breathing = 1.0) => {
+    if (!job) return;
+    setErrorMessage("");
+    setBusyMessage("Analyzing audio waveform & splitting dialogue turns...");
+    try {
+      const res = await fetch(`/api/split/${job.jobId}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ minSilence, breathing }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Split failed");
+      setParts(data.parts || []);
+      setActiveTab("splits");
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : "Split failed");
+    } finally {
+      setBusyMessage("");
+    }
+  };
+
+  const handleTranscribe = async (language: string, workers: number) => {
+    if (!job) return;
+    setErrorMessage("");
+    setBusyMessage(`Transcribing ${parts.length} dialogue parts using ${workers} parallel workers...`);
+    try {
+      const res = await fetch(`/api/transcribe/${job.jobId}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ language, workers }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Transcription failed");
+      setParts(data.parts || []);
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : "Transcription failed");
+    } finally {
+      setBusyMessage("");
+    }
+  };
+
+  const handleCopyAll = async () => {
+    if (!job) return;
+    setErrorMessage("");
+    const res = await fetch(`/api/copy-prompt/${job.jobId}`);
+    const data = await res.json();
+    if (!res.ok) {
+      setErrorMessage(data.error || "Failed to generate prompt");
+      return;
+    }
+    await navigator.clipboard.writeText(data.prompt);
+  };
+
+  const handlePasteAll = async (rawText: string) => {
+    if (!job) return;
+    setErrorMessage("");
+    const res = await fetch(`/api/paste-translation/${job.jobId}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ rawText }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      setErrorMessage(data.error || "Failed to parse pasted translation");
+      return;
+    }
+    setParts(data.parts || []);
+  };
+
+  const handleAutoTranslate = async () => {
+    if (!job) return;
+    setErrorMessage("");
+    setBusyMessage("Translating all dialogue turns into natural spoken Myanmar...");
+    try {
+      const res = await fetch(`/api/translate-gemini/${job.jobId}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Translation failed");
+      setParts(data.parts || []);
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : "Translation failed");
+    } finally {
+      setBusyMessage("");
+    }
+  };
+
+  const handleUpdatePartText = (
+    partId: number,
+    field: "sourceText" | "translatedText",
+    val: string
+  ) => {
+    setParts((prev) =>
+      prev.map((p) => (p.id === partId ? { ...p, [field]: val } : p))
+    );
+  };
+
+  const handleRenderPart = async (partId: number) => {
+    if (!job) return;
+    const part = parts.find((p) => p.id === partId);
+    if (!part) return;
+    setErrorMessage("");
+    setRenderingId(partId);
+    try {
+      const res = await fetch(`/api/render-part/${job.jobId}/${partId}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          settings,
+          sourceText: part.sourceText,
+          translatedText: part.translatedText,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Clip render failed");
+      setParts((prev) => prev.map((p) => (p.id === partId ? data.part : p)));
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : "Render failed");
+    } finally {
+      setRenderingId(null);
+    }
+  };
+
+  const handleRenderAll = async () => {
+    for (const p of parts) {
+      await handleRenderPart(p.id);
+    }
+  };
+
+  return (
+    <div className="min-h-screen bg-[#0B0F17] text-slate-100 flex flex-col">
+      {/* 3-Zone Top Bar Contract */}
+      <header className="h-14 border-b border-slate-800/80 bg-[#0E131D] px-6 flex items-center justify-between gap-8 sticky top-0 z-30">
+        <a
+          href="/"
+          onClick={(e) => {
+            e.preventDefault();
+            setActiveTab("studio");
+          }}
+          className="text-base font-bold tracking-tight text-slate-100 whitespace-nowrap shrink-0"
+        >
+          KG Recap Studio
+        </a>
+
+        <nav className="flex items-center gap-6 text-sm font-medium">
+          <button
+            type="button"
+            onClick={() => setActiveTab("studio")}
+            className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition-colors ${
+              activeTab === "studio"
+                ? "border-indigo-500 text-white"
+                : "border-transparent text-slate-400 hover:text-slate-200"
+            }`}
+          >
+            Studio Canvas
+          </button>
+          <button
+            type="button"
+            disabled={!job}
+            onClick={() => setActiveTab("splits")}
+            className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition-colors disabled:opacity-40 ${
+              activeTab === "splits"
+                ? "border-indigo-500 text-white"
+                : "border-transparent text-slate-400 hover:text-slate-200"
+            }`}
+          >
+            Dialogue Splits
+          </button>
+          <button
+            type="button"
+            disabled={!job}
+            onClick={() => setActiveTab("sync")}
+            className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition-colors disabled:opacity-40 ${
+              activeTab === "sync"
+                ? "border-indigo-500 text-white"
+                : "border-transparent text-slate-400 hover:text-slate-200"
+            }`}
+          >
+            Script &amp; Render
+          </button>
+        </nav>
+
+        <div className="shrink-0">
+          <button
+            type="button"
+            disabled={Boolean(busyMessage)}
+            onClick={() => fileInputRef.current?.click()}
+            className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-xs font-semibold text-white transition-colors whitespace-nowrap shrink-0"
+          >
+            Upload Video
+          </button>
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="video/*"
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              if (f) handleUploadVideo(f);
+            }}
+            className="hidden"
+          />
+        </div>
+      </header>
+
+      {/* Active Task Banner */}
+      {busyMessage && (
+        <div className="bg-indigo-950/60 border-b border-indigo-500/30 px-6 py-2.5 flex items-center gap-3 text-xs text-indigo-200">
+          <Loader2 className="w-4 h-4 animate-spin text-indigo-400 shrink-0" />
+          <span>{busyMessage}</span>
+        </div>
+      )}
+
+      {/* Error Banner */}
+      {errorMessage && (
+        <div className="bg-red-950/60 border-b border-red-500/30 px-6 py-2.5 flex items-center justify-between gap-3 text-xs text-red-200">
+          <div className="flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 text-red-400 shrink-0" />
+            <span>{errorMessage}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setErrorMessage("")}
+            aria-label="Dismiss error"
+            className="text-red-300 hover:text-white"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
+      {/* Main Content Container */}
+      <main className="flex-1 w-full max-w-[1440px] mx-auto px-6 py-6">
+        {activeTab === "studio" && (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
+            <div className="lg:col-span-7">
+              <StudioPreview
+                job={job}
+                logoUrl={logoUrl}
+                settings={settings}
+                onUpdateSetting={updateSetting}
+                onUploadVideo={handleUploadVideo}
+                onLoadSampleVideo={handleLoadSampleVideo}
+                isBusy={Boolean(busyMessage)}
+              />
+            </div>
+            <div className="lg:col-span-5">
+              <SettingsSidebar
+                settings={settings}
+                voices={voices}
+                hasJob={Boolean(job)}
+                isBusy={Boolean(busyMessage)}
+                onUpdateSetting={updateSetting}
+                onUploadLogo={(f) => handleUploadAsset("logo", f)}
+                onUploadBgm={(f) => handleUploadAsset("bgm", f)}
+                bgmFilename={bgmFilename}
+                onProceedSplit={() => handleSplit(3.0, 1.0)}
+              />
+            </div>
+          </div>
+        )}
+
+        {activeTab === "splits" && job && (
+          <DialogueSplitsView
+            job={job}
+            parts={parts}
+            isBusy={Boolean(busyMessage)}
+            onRerunSplit={handleSplit}
+            onProceedNext={() => setActiveTab("sync")}
+          />
+        )}
+
+        {activeTab === "sync" && job && (
+          <TranslationSyncView
+            parts={parts}
+            isBusy={Boolean(busyMessage)}
+            renderingId={renderingId}
+            onTranscribe={handleTranscribe}
+            onCopyAll={handleCopyAll}
+            onPasteAll={handlePasteAll}
+            onAutoTranslate={handleAutoTranslate}
+            onUpdatePartText={handleUpdatePartText}
+            onRenderPart={handleRenderPart}
+            onRenderAll={handleRenderAll}
+          />
+        )}
+      </main>
+    </div>
+  );
+}

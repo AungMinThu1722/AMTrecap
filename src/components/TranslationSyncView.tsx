@@ -1,0 +1,341 @@
+import React, { useState } from "react";
+import {
+  Play, Copy, ClipboardPaste, Sparkles, Download, CheckCircle2,
+  Loader2, Check, Film
+} from "lucide-react";
+import type { DialoguePart } from "../types/studio";
+
+interface TranslationSyncViewProps {
+  parts: DialoguePart[];
+  isBusy: boolean;
+  renderingId: number | null;
+  onTranscribe: (language: string, workers: number) => void;
+  onCopyAll: () => Promise<void>;
+  onPasteAll: (rawText: string) => Promise<void>;
+  onAutoTranslate: () => Promise<void>;
+  onUpdatePartText: (partId: number, field: "sourceText" | "translatedText", val: string) => void;
+  onRenderPart: (partId: number) => Promise<void>;
+  onRenderAll: () => Promise<void>;
+}
+
+function formatMmSs(sec: number): string {
+  const m = Math.floor(sec / 60);
+  const s = Math.floor(sec % 60);
+  return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+}
+
+export function TranslationSyncView({
+  parts,
+  isBusy,
+  renderingId,
+  onTranscribe,
+  onCopyAll,
+  onPasteAll,
+  onAutoTranslate,
+  onUpdatePartText,
+  onRenderPart,
+  onRenderAll,
+}: TranslationSyncViewProps) {
+  const [sourceLang, setSourceLang] = useState("zh");
+  const [workers, setWorkers] = useState(3);
+  const [copied, setCopied] = useState(false);
+  const [pasteOpen, setPasteOpen] = useState(false);
+  const [pastedRaw, setPastedRaw] = useState("");
+  const [previewVideoUrl, setPreviewVideoUrl] = useState<string | null>(null);
+
+  const handleCopy = async () => {
+    await onCopyAll();
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
+  };
+
+  const handlePasteConfirm = async () => {
+    if (!pastedRaw.trim()) return;
+    await onPasteAll(pastedRaw);
+    setPasteOpen(false);
+    setPastedRaw("");
+  };
+
+  return (
+    <div className="space-y-6">
+      {/* Control Toolbar */}
+      <div className="bg-[#111724] border border-slate-800/80 rounded-xl p-4 flex flex-wrap items-center justify-between gap-4">
+        <div className="flex flex-wrap items-center gap-3">
+          <select
+            value={sourceLang}
+            onChange={(e) => setSourceLang(e.target.value)}
+            className="bg-[#0B0F17] border border-slate-800 rounded-lg px-3 py-2 text-xs text-slate-200 outline-none"
+          >
+            <option value="zh">Source: Chinese</option>
+            <option value="en">Source: English</option>
+            <option value="ja">Source: Japanese</option>
+            <option value="th">Source: Thai</option>
+            <option value="my">Source: Myanmar</option>
+          </select>
+
+          <div className="flex items-center gap-1 p-1 bg-[#0B0F17] border border-slate-800 rounded-lg text-xs">
+            {[1, 2, 3, 4].map((w) => (
+              <button
+                key={w}
+                type="button"
+                onClick={() => setWorkers(w)}
+                className={`px-2.5 py-1 rounded font-mono tabular-nums transition-colors ${
+                  workers === w
+                    ? "bg-indigo-600 text-white"
+                    : "text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                {w}W
+              </button>
+            ))}
+          </div>
+
+          <button
+            type="button"
+            disabled={isBusy || parts.length === 0}
+            onClick={() => onTranscribe(sourceLang, workers)}
+            className="px-4 py-2 rounded-lg bg-cyan-600 hover:bg-cyan-500 disabled:opacity-40 text-xs font-semibold text-white flex items-center gap-1.5 whitespace-nowrap"
+          >
+            <Play className="w-3.5 h-3.5" />
+            Start Transcribing ({workers} Workers)
+          </button>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={parts.length === 0}
+            onClick={handleCopy}
+            className="px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-200 flex items-center gap-1.5 whitespace-nowrap"
+          >
+            {copied ? (
+              <Check className="w-3.5 h-3.5 text-emerald-400" />
+            ) : (
+              <Copy className="w-3.5 h-3.5" />
+            )}
+            {copied ? "Copied Prompt" : "Copy All (+AI)"}
+          </button>
+
+          <button
+            type="button"
+            disabled={parts.length === 0}
+            onClick={() => setPasteOpen(true)}
+            className="px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-200 flex items-center gap-1.5 whitespace-nowrap"
+          >
+            <ClipboardPaste className="w-3.5 h-3.5" />
+            Paste All
+          </button>
+
+          <button
+            type="button"
+            disabled={isBusy || parts.length === 0}
+            onClick={onAutoTranslate}
+            className="px-3.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-xs font-semibold text-white flex items-center gap-1.5 whitespace-nowrap"
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            Auto-Translate (Myanmar)
+          </button>
+
+          <button
+            type="button"
+            disabled={isBusy || renderingId !== null || parts.length === 0}
+            onClick={onRenderAll}
+            className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-xs font-semibold text-white flex items-center gap-1.5 whitespace-nowrap"
+          >
+            <Film className="w-3.5 h-3.5" />
+            Render All Clips
+          </button>
+        </div>
+      </div>
+
+      {/* Dialogue Parts Grid */}
+      {parts.length === 0 ? (
+        <div className="bg-[#111724] border border-slate-800/80 rounded-xl p-12 text-center text-sm text-slate-400">
+          Split a video into dialogue parts first to start transcribing and dubbing.
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          {parts.map((part) => {
+            const isRenderingThis = renderingId === part.id;
+            return (
+              <div
+                key={part.id}
+                className="bg-[#111724] border border-slate-800/80 rounded-xl p-5 space-y-3.5"
+              >
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2 text-xs">
+                    <span className="font-semibold text-slate-100">
+                      Part #{part.id}
+                    </span>
+                    <span aria-hidden="true" className="text-slate-600">·</span>
+                    <span className="font-mono tabular-nums text-slate-400">
+                      {formatMmSs(part.start)} – {formatMmSs(part.end)} ({part.duration.toFixed(1)}s)
+                    </span>
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={isRenderingThis || isBusy}
+                    onClick={() => onRenderPart(part.id)}
+                    className="px-3.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-45 text-xs font-semibold text-white flex items-center gap-1.5 whitespace-nowrap"
+                  >
+                    {isRenderingThis ? (
+                      <>
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        Syncing &amp; Rendering...
+                      </>
+                    ) : (
+                      <>Render Clip (Auto-Sync)</>
+                    )}
+                  </button>
+                </div>
+
+                <div className="space-y-2.5">
+                  <div>
+                    <label className="text-[11px] text-slate-400 block mb-1">
+                      Source Dialogue
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={part.sourceText}
+                      onChange={(e) =>
+                        onUpdatePartText(part.id, "sourceText", e.target.value)
+                      }
+                      placeholder="Click 'Start Transcribing' or type source text..."
+                      className="w-full bg-[#0B0F17] border border-slate-800 focus:border-slate-600 rounded-lg px-3 py-2 text-xs text-slate-200 outline-none resize-none"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="text-[11px] text-slate-400 block mb-1">
+                      Myanmar Dubbing Script (မြန်မာစကားပြော)
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={part.translatedText}
+                      onChange={(e) =>
+                        onUpdatePartText(part.id, "translatedText", e.target.value)
+                      }
+                      placeholder="မြန်မာ ဘာသာပြန် စကားပြော..."
+                      className="w-full bg-[#0B0F17] border border-slate-800 focus:border-indigo-500 rounded-lg px-3 py-2 text-sm text-slate-100 outline-none resize-none"
+                    />
+                  </div>
+                </div>
+
+                {part.renderedUrl && (
+                  <div className="pt-3 border-t border-slate-800/80 flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-2 text-xs text-emerald-400">
+                      <CheckCircle2 className="w-4 h-4 shrink-0" />
+                      <span>Synced</span>
+                      {part.syncInfo && (
+                        <span className="text-slate-400 font-mono tabular-nums">
+                          · TTS {part.syncInfo.ttsDuration}s → Clip {part.syncInfo.finalDuration}s ({part.syncInfo.audioTempo}x)
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setPreviewVideoUrl(part.renderedUrl)}
+                        className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200 flex items-center gap-1.5 whitespace-nowrap"
+                      >
+                        <Play className="w-3.5 h-3.5" />
+                        Preview Clip
+                      </button>
+                      <a
+                        href={`${part.renderedUrl}&download=1`}
+                        className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white flex items-center gap-1.5 whitespace-nowrap"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        MP4
+                      </a>
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Paste All Modal */}
+      {pasteOpen && (
+        <div className="fixed inset-0 bg-black/75 flex items-center justify-center p-4 z-50">
+          <div className="bg-[#111724] border border-slate-700 rounded-xl max-w-2xl w-full p-5 space-y-4 shadow-2xl">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-slate-100">
+                Paste Translated Script (From Gemini / ChatGPT)
+              </h3>
+              <button
+                type="button"
+                onClick={() => setPasteOpen(false)}
+                className="text-xs text-slate-400 hover:text-slate-200"
+              >
+                Close
+              </button>
+            </div>
+            <p className="text-xs text-slate-400">
+              Paste the formatted response containing <code className="font-mono text-slate-300">[Part X • 00:00 - 00:00]</code> headers separated by <code className="font-mono text-slate-300">----------------------------------------</code>.
+            </p>
+            <textarea
+              rows={10}
+              value={pastedRaw}
+              onChange={(e) => setPastedRaw(e.target.value)}
+              placeholder={"[Part 1 • 00:00 - 00:05]\nမင်းဘယ်သူလဲ! ဘာလို့ ငါ့နောက်လိုက်နေတာလဲ?\n----------------------------------------"}
+              className="w-full bg-[#0B0F17] border border-slate-800 focus:border-indigo-500 rounded-lg p-3 text-sm text-slate-100 outline-none"
+            />
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setPasteOpen(false)}
+                className="px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handlePasteConfirm}
+                className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white"
+              >
+                Apply Translations
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Rendered Clip Preview Modal */}
+      {previewVideoUrl && (
+        <div
+          onClick={() => setPreviewVideoUrl(null)}
+          className="fixed inset-0 bg-black/85 flex items-center justify-center p-4 z-50"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-[#111724] border border-slate-700 rounded-xl p-4 max-w-xl w-full space-y-3"
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-sm font-semibold text-slate-100">
+                Rendered Dubbed Clip Preview
+              </span>
+              <button
+                type="button"
+                onClick={() => setPreviewVideoUrl(null)}
+                className="text-xs text-slate-400 hover:text-slate-200"
+              >
+                Close
+              </button>
+            </div>
+            <video
+              src={previewVideoUrl}
+              controls
+              autoPlay
+              className="w-full max-h-[70vh] rounded-lg bg-black"
+            />
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

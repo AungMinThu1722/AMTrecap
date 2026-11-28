@@ -1,0 +1,580 @@
+import { execFile } from "child_process";
+import { promisify } from "util";
+import fs from "fs";
+import path from "path";
+import { getMediaInfo, generateTtsAudio } from "./ttsEngine.ts";
+import { createAssSubtitle } from "./subtitleGen.ts";
+import { transcribeAudioChunk } from "./geminiService.ts";
+import type { AspectRatioKey, DialoguePart, StudioSettings } from "./types.ts";
+
+const execFileAsync = promisify(execFile);
+
+const ASPECT_MAP: Record<Exclude<AspectRatioKey, "original">, [number, number]> = {
+  "9:16": [1080, 1920],
+  "3:4": [1080, 1440],
+  "16:9": [1920, 1080],
+  "1:1": [1080, 1080],
+  "4:5": [1080, 1350],
+};
+
+function ensureEven(n: number): number {
+  const r = Math.round(n);
+  return r % 2 === 0 ? r : r + 1;
+}
+
+export async function detectDialogueSplits(
+  videoPath: string,
+  minSilence = 3.0,
+  noiseDb = "-35dB",
+  breathing = 1.0
+): Promise<DialoguePart[]> {
+  const { duration: totalDur } = await getMediaInfo(videoPath);
+  if (totalDur <= 0) {
+    return [];
+  }
+
+  let stderr = "";
+  try {
+    const res = await execFileAsync(
+      "ffmpeg",
+      [
+        "-i",
+        videoPath,
+        "-af",
+        `silencedetect=noise=${noiseDb}:d=${minSilence}`,
+        "-f",
+        "null",
+        "-",
+      ],
+      { maxBuffer: 10 * 1024 * 1024 }
+    );
+    stderr = res.stderr;
+  } catch (err: unknown) {
+    const e = err as { stderr?: string };
+    stderr = e?.stderr || "";
+  }
+
+  const silences: Array<[number, number]> = [];
+  let currentStart: number | null = null;
+  for (const line of stderr.split(/\r?\n/)) {
+    const mStart = line.match(/silence_start:\s*([0-9.]+)/);
+    const mEnd = line.match(/silence_end:\s*([0-9.]+)/);
+    if (mStart) {
+      currentStart = Number(mStart[1]);
+    } else if (mEnd && currentStart !== null) {
+      silences.push([currentStart, Number(mEnd[1])]);
+      currentStart = null;
+    }
+  }
+  if (currentStart !== null) {
+    silences.push([currentStart, totalDur]);
+  }
+
+  const parts: DialoguePart[] = [];
+  let cursor = 0;
+  let partId = 1;
+
+  for (const [sStart, sEnd] of silences) {
+    const segEnd = Math.min(totalDur, sStart + breathing);
+    if (segEnd - cursor >= 1.2) {
+      parts.push({
+        id: partId++,
+        start: Number(cursor.toFixed(2)),
+        end: Number(segEnd.toFixed(2)),
+        duration: Number((segEnd - cursor).toFixed(2)),
+        sourceText: "",
+        translatedText: "",
+        renderedUrl: null,
+      });
+    }
+    cursor = Math.max(cursor, sEnd - breathing);
+  }
+
+  if (totalDur - cursor >= 1.2) {
+    parts.push({
+      id: partId++,
+      start: Number(cursor.toFixed(2)),
+      end: Number(totalDur.toFixed(2)),
+      duration: Number((totalDur - cursor).toFixed(2)),
+      sourceText: "",
+      translatedText: "",
+      renderedUrl: null,
+    });
+  }
+
+  // If continuous speech without >minSilence pauses, slice cleanly into 15s chunks
+  if (parts.length === 0) {
+    let t = 0;
+    while (t < totalDur) {
+      const e = Math.min(totalDur, t + 15);
+      if (e - t >= 0.8) {
+        parts.push({
+          id: partId++,
+          start: Number(t.toFixed(2)),
+          end: Number(e.toFixed(2)),
+          duration: Number((e - t).toFixed(2)),
+          sourceText: "",
+          translatedText: "",
+          renderedUrl: null,
+        });
+      }
+      t = e;
+    }
+  }
+
+  return parts;
+}
+
+export async function transcribePartsParallel(
+  parts: DialoguePart[],
+  videoPath: string,
+  workDir: string,
+  language: string,
+  workers: number
+): Promise<Record<number, string>> {
+  fs.mkdirSync(workDir, { recursive: true });
+  const maxWorkers = Math.max(1, Math.min(4, workers));
+  const results: Record<number, string> = {};
+  const queue = [...parts];
+
+  async function workerLoop() {
+    while (queue.length > 0) {
+      const part = queue.shift();
+      if (!part) break;
+      const wavPath = path.join(workDir, `chunk_${part.id}.wav`);
+      const dur = Math.max(0.4, part.end - part.start);
+      try {
+        await execFileAsync("ffmpeg", [
+          "-y",
+          "-ss",
+          String(part.start),
+          "-t",
+          String(dur),
+          "-i",
+          videoPath,
+          "-vn",
+          "-acodec",
+          "pcm_s16le",
+          "-ar",
+          "16000",
+          "-ac",
+          "1",
+          wavPath,
+        ]);
+        const text = await transcribeAudioChunk(wavPath, language);
+        results[part.id] = text;
+      } catch (err) {
+        console.error(`Failed transcribing part ${part.id}:`, err);
+        results[part.id] = "(Transcription failed)";
+      } finally {
+        fs.rmSync(wavPath, { force: true });
+      }
+    }
+  }
+
+  await Promise.all(Array.from({ length: maxWorkers }, () => workerLoop()));
+  return results;
+}
+
+export async function renderDubbedClip(
+  videoPath: string,
+  part: DialoguePart,
+  rendersDir: string,
+  settings: StudioSettings,
+  sourceWidth: number,
+  sourceHeight: number,
+  logoPath?: string,
+  bgmPath?: string
+): Promise<{
+  outputPath: string;
+  syncInfo: DialoguePart["syncInfo"];
+}> {
+  fs.mkdirSync(rendersDir, { recursive: true });
+  const partId = part.id;
+  const clipDur = Math.max(0.5, part.end - part.start);
+
+  const ttsRaw = path.join(rendersDir, `tts_raw_${partId}.wav`);
+  const ttsAdj = path.join(rendersDir, `tts_adj_${partId}.wav`);
+  const subAss = path.join(rendersDir, `sub_${partId}.ass`);
+  const outMp4 = path.join(rendersDir, `rendered_part_${partId}.mp4`);
+
+  const ttsText = (part.translatedText || part.sourceText || "").trim();
+  const hasSpeech = Boolean(ttsText) && !ttsText.includes("(No speech");
+
+  let ttsDur = 0;
+  if (hasSpeech) {
+    const res = await generateTtsAudio(
+      ttsText,
+      settings.voice,
+      ttsRaw,
+      settings.speechSpeed
+    );
+    ttsDur = res.duration;
+  }
+
+  // Bidirectional Audio + Video Auto-Sync math
+  let audioTempo = 1.0;
+  let videoPtsFactor = 1.0;
+  let padFreezeDur = 0.0;
+  let finalDur = clipDur;
+
+  if (hasSpeech && ttsDur > 0) {
+    if (ttsDur > clipDur) {
+      // Myanmar speech is longer than video clip:
+      // Gently speed audio up to 1.15x, and stretch/freeze video to absorb the rest
+      if (ttsDur / clipDur <= 1.15) {
+        audioTempo = ttsDur / clipDur;
+        finalDur = clipDur;
+      } else {
+        audioTempo = 1.15;
+        const adjTtsDur = ttsDur / audioTempo;
+        videoPtsFactor = Math.min(1.35, adjTtsDur / clipDur);
+        const stretchedVid = clipDur * videoPtsFactor;
+        if (adjTtsDur > stretchedVid + 0.05) {
+          padFreezeDur = adjTtsDur - stretchedVid;
+        }
+        finalDur = adjTtsDur;
+      }
+    } else {
+      // Myanmar speech is shorter than video clip:
+      // Gently speed video up to 1.15x (or keep minimal 0.3s breathing pause)
+      if (clipDur / ttsDur <= 1.15) {
+        videoPtsFactor = ttsDur / clipDur;
+        finalDur = ttsDur;
+      } else {
+        videoPtsFactor = 0.87;
+        finalDur = Math.max(ttsDur + 0.25, clipDur * videoPtsFactor);
+      }
+    }
+  }
+
+  if (hasSpeech && ttsDur > 0) {
+    await execFileAsync("ffmpeg", [
+      "-y",
+      "-i",
+      ttsRaw,
+      "-filter:a",
+      `atempo=${audioTempo.toFixed(4)},apad=whole_dur=${finalDur.toFixed(3)}`,
+      "-t",
+      finalDur.toFixed(3),
+      ttsAdj,
+    ]);
+  }
+
+  // Output Resolution
+  let outW = ensureEven(sourceWidth);
+  let outH = ensureEven(sourceHeight);
+  if (settings.aspectRatio !== "original") {
+    const dims = ASPECT_MAP[settings.aspectRatio];
+    outW = dims[0];
+    outH = dims[1];
+  }
+
+  // Generate Dynamic Auto-Scaled .ass Myanmar Subtitle
+  if (hasSpeech && settings.enableSubtitles) {
+    createAssSubtitle({
+      text: ttsText,
+      duration: finalDur,
+      outputPath: subAss,
+      videoWidth: outW,
+      videoHeight: outH,
+      blurX: settings.blurX,
+      blurY: settings.blurY,
+      blurW: settings.blurW,
+      blurH: settings.blurH,
+      subOverBlur: settings.subOverBlur,
+      fontName: settings.fontName,
+      textColor: settings.textColor,
+      strokeColor: settings.strokeColor,
+      strokeWidth: settings.strokeWidth,
+      boxOpacity: settings.boxOpacity,
+    });
+  }
+
+  // Build FFmpeg Filter Complex
+  const vFilters: string[] = [`setpts=${videoPtsFactor.toFixed(4)}*PTS`];
+  if (padFreezeDur > 0.05) {
+    vFilters.push(`tpad=stop_mode=clone:stop_duration=${padFreezeDur.toFixed(3)}`);
+  }
+  if (settings.mirrorVideo) {
+    vFilters.push("hflip");
+  }
+
+  if (settings.fitMode === "fill" && settings.aspectRatio !== "original") {
+    vFilters.push(
+      `scale=${outW}:${outH}:force_original_aspect_ratio=increase`,
+      `crop=${outW}:${outH}`
+    );
+  } else {
+    vFilters.push(
+      `scale=${outW}:${outH}:force_original_aspect_ratio=decrease`,
+      `pad=${outW}:${outH}:(ow-iw)/2:(oh-ih)/2:black`
+    );
+  }
+
+  // Fair Use periodic subtle zoom pan
+  if (settings.enableFreezeFrame && settings.zoomPower > 1.01) {
+    const z = settings.zoomPower.toFixed(2);
+    vFilters.push(
+      `scale=iw*${z}:ih*${z}`,
+      `crop=${outW}:${outH}:(iw-${outW})/2:(ih-${outH})/2`
+    );
+  }
+
+  const filterParts: string[] = [`[0:v]${vFilters.join(",")}[base]`];
+  let currentLabel = "base";
+
+  // Blur Overlay Mask / Film Strip
+  if (settings.enableBlur) {
+    const bx = Math.max(0, Math.min(outW - 20, Math.round(outW * (settings.blurX / 100))));
+    const by = Math.max(0, Math.min(outH - 20, Math.round(outH * (settings.blurY / 100))));
+    const bw = ensureEven(Math.max(24, Math.min(outW - bx, outW * (settings.blurW / 100))));
+    const bh = ensureEven(Math.max(24, Math.min(outH - by, outH * (settings.blurH / 100))));
+
+    if (settings.blurStyle === "filmstrip") {
+      filterParts.push(
+        `[${currentLabel}]drawbox=x=${bx}:y=${by}:w=${bw}:h=${bh}:color=black@0.82:t=fill[after_blur]`
+      );
+      currentLabel = "after_blur";
+    } else {
+      const strength = Math.max(4, Math.min(28, Math.round(settings.blurStrength / 3.5)));
+      filterParts.push(`[${currentLabel}]split[main_v][blur_src]`);
+      filterParts.push(
+        `[blur_src]crop=${bw}:${bh}:${bx}:${by},boxblur=${strength}:2[blurred]`
+      );
+      filterParts.push(`[main_v][blurred]overlay=${bx}:${by}[after_blur]`);
+      currentLabel = "after_blur";
+    }
+  }
+
+  // Video Border Frame
+  if (settings.enableBorder) {
+    const bw = Math.max(2, Math.round(settings.borderWidth));
+    filterParts.push(
+      `[${currentLabel}]drawbox=x=12:y=12:w=iw-24:h=ih-24:color=${settings.borderColor.replace("#", "0x")}@0.85:t=${bw}[after_border]`
+    );
+    currentLabel = "after_border";
+  }
+
+  // Optional Channel Logo Overlay
+  const inputArgs: string[] = [
+    "-y",
+    "-ss",
+    String(part.start),
+    "-t",
+    String(clipDur),
+    "-i",
+    path.resolve(videoPath),
+  ];
+
+  let nextInputIdx = 1;
+  const hasTtsFile = hasSpeech && ttsDur > 0 && fs.existsSync(ttsAdj);
+  const ttsInputIdx = hasTtsFile ? nextInputIdx++ : -1;
+  if (hasTtsFile) {
+    inputArgs.push("-i", path.basename(ttsAdj));
+  }
+
+  const hasLogo = Boolean(logoPath && fs.existsSync(logoPath));
+  const logoInputIdx = hasLogo ? nextInputIdx++ : -1;
+  if (hasLogo && logoPath) {
+    inputArgs.push("-i", path.resolve(logoPath));
+  }
+
+  const hasBgm = Boolean(bgmPath && fs.existsSync(bgmPath));
+  const bgmInputIdx = hasBgm ? nextInputIdx++ : -1;
+  if (hasBgm && bgmPath) {
+    inputArgs.push("-stream_loop", "-1", "-i", path.resolve(bgmPath));
+  }
+
+  if (hasLogo) {
+    const logoW = ensureEven(Math.max(40, Math.round(outW * (settings.logoSize / 100))));
+    const lx = Math.round(outW * (settings.logoX / 100));
+    const ly = Math.round(outH * (settings.logoY / 100));
+    filterParts.push(`[${logoInputIdx}:v]scale=${logoW}:-1[logo_scaled]`);
+    filterParts.push(`[${currentLabel}][logo_scaled]overlay=${lx}:${ly}[after_logo]`);
+    currentLabel = "after_logo";
+  }
+
+  // Burn-in Auto-Scaled ASS Subtitles
+  if (hasSpeech && settings.enableSubtitles && fs.existsSync(subAss)) {
+    filterParts.push(`[${currentLabel}]ass=${path.basename(subAss)}[outv]`);
+    currentLabel = "outv";
+  }
+
+  // Audio mixing (TTS + optional BGM, or fallback original audio)
+  let audioMap = "0:a?";
+  if (hasTtsFile && hasBgm) {
+    const bgmVol = Math.max(0.02, Math.min(1.0, settings.bgmVolume / 100));
+    filterParts.push(
+      `[${bgmInputIdx}:a]volume=${bgmVol.toFixed(2)}[bgm_low]`,
+      `[${ttsInputIdx}:a][bgm_low]amix=inputs=2:duration=first:dropout_transition=2[outa]`
+    );
+    audioMap = "[outa]";
+  } else if (hasTtsFile) {
+    audioMap = `${ttsInputIdx}:a`;
+  }
+
+  const cmdArgs = [
+    ...inputArgs,
+    "-filter_complex",
+    filterParts.join(";"),
+    "-map",
+    `[${currentLabel}]`,
+    "-map",
+    audioMap,
+    "-c:v",
+    "libx264",
+    "-preset",
+    "veryfast",
+    "-crf",
+    "21",
+    "-pix_fmt",
+    "yuv420p",
+    "-c:a",
+    "aac",
+    "-b:a",
+    "192k",
+    "-t",
+    finalDur.toFixed(3),
+    "-movflags",
+    "+faststart",
+    path.basename(outMp4),
+  ];
+
+  await execFileAsync("ffmpeg", cmdArgs, {
+    cwd: path.resolve(rendersDir),
+    maxBuffer: 20 * 1024 * 1024,
+  });
+
+  // Clean up temporary render intermediates
+  fs.rmSync(ttsRaw, { force: true });
+  fs.rmSync(ttsAdj, { force: true });
+  fs.rmSync(subAss, { force: true });
+
+  return {
+    outputPath: outMp4,
+    syncInfo: {
+      ttsDuration: Number(ttsDur.toFixed(2)),
+      finalDuration: Number(finalDur.toFixed(2)),
+      audioTempo: Number(audioTempo.toFixed(2)),
+      videoSpeed: Number((1 / videoPtsFactor).toFixed(2)),
+    },
+  };
+}
+
+/**
+ * Generates a realistic 14-second Chinese dialogue test clip (with natural silence gap
+ * in the middle) so the user can test the full workflow right away.
+ */
+export async function generateSampleChineseVideo(outMp4Path: string): Promise<void> {
+  const dir = path.dirname(outMp4Path);
+  fs.mkdirSync(dir, { recursive: true });
+  const tempDir = path.join(dir, "sample_tmp");
+  fs.mkdirSync(tempDir, { recursive: true });
+
+  const line1 = "你到底是谁？为什么一直跟着我！";
+  const line2 = "别紧张，我只是想告诉你一个关于昨晚的秘密。";
+
+  const a1 = path.join(tempDir, "a1.wav");
+  const a2 = path.join(tempDir, "a2.wav");
+  await generateTtsAudio(line1, "zh-CN-YunxiNeural", a1, 1.0);
+  await generateTtsAudio(line2, "zh-CN-XiaoxiaoNeural", a2, 1.0);
+
+  const d1 = (await getMediaInfo(a1)).duration || 2.8;
+  const d2 = (await getMediaInfo(a2)).duration || 3.2;
+  const silenceGap = 3.6; // > 3s silence so silencedetect splits cleanly into 2 parts!
+  const totalDur = d1 + silenceGap + d2 + 1.0;
+
+  // Create stylized dark cinematic backdrop with bottom Chinese subtitle strip
+  const assPath = path.join(tempDir, "sample_zh.ass");
+  const t1End = d1 + 0.5;
+  const t2Start = d1 + silenceGap + 0.4;
+  const t2End = totalDur - 0.2;
+
+  const fmt = (s: number) => {
+    const sec = Math.floor(s);
+    const cs = Math.min(99, Math.round((s - sec) * 100));
+    return `0:${String(Math.floor(sec / 60)).padStart(2, "0")}:${String(sec % 60).padStart(2, "0")}.${String(cs).padStart(2, "0")}`;
+  };
+
+  fs.writeFileSync(
+    assPath,
+    `[Script Info]
+ScriptType: v4.00+
+PlayResX: 1280
+PlayResY: 720
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Default,Unifont,44,&H00FFFFFF,&H000000FF,&H00000000,&H80000000,1,0,0,0,100,100,0,0,1,3,1,2,20,20,52,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,${fmt(0.3)},${fmt(t1End)},Default,,0,0,0,,${line1}
+Dialogue: 0,${fmt(t2Start)},${fmt(t2End)},Default,,0,0,0,,${line2}
+`,
+    "utf-8"
+  );
+
+  // Build combined audio track with 3.6s silence gap
+  const combinedWav = path.join(tempDir, "combined.wav");
+  await execFileAsync("ffmpeg", [
+    "-y",
+    "-i",
+    a1,
+    "-f",
+    "lavfi",
+    "-t",
+    silenceGap.toFixed(2),
+    "-i",
+    "anullsrc=r=24000:cl=mono",
+    "-i",
+    a2,
+    "-f",
+    "lavfi",
+    "-t",
+    "1.0",
+    "-i",
+    "anullsrc=r=24000:cl=mono",
+    "-filter_complex",
+    "[0:a][1:a][2:a][3:a]concat=n=4:v=0:a=1[outa]",
+    "-map",
+    "[outa]",
+    combinedWav,
+  ]);
+
+  // Render dark cinematic scene + Chinese caption quickly
+  await execFileAsync(
+    "ffmpeg",
+    [
+      "-y",
+      "-f",
+      "lavfi",
+      "-t",
+      totalDur.toFixed(2),
+      "-i",
+      "color=c=#131A2A:s=1280x720:r=24",
+      "-i",
+      "combined.wav",
+      "-filter_complex",
+      `[0:v]drawbox=x=0:y=0:w=1280:h=90:color=#070A12:t=fill,drawbox=x=0:y=630:w=1280:h=90:color=#070A12:t=fill,drawbox=x=180:y=150:w=920:h=420:color=#1E293B@0.45:t=fill,ass=sample_zh.ass[v]`,
+      "-map",
+      "[v]",
+      "-map",
+      "1:a",
+      "-c:v",
+      "libx264",
+      "-preset",
+      "ultrafast",
+      "-pix_fmt",
+      "yuv420p",
+      "-c:a",
+      "aac",
+      "-shortest",
+      path.resolve(outMp4Path),
+    ],
+    { cwd: tempDir, maxBuffer: 20 * 1024 * 1024 }
+  );
+
+  fs.rmSync(tempDir, { recursive: true, force: true });
+}
