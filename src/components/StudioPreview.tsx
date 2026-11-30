@@ -34,24 +34,43 @@ export function StudioPreview({
   isBusy,
 }: StudioPreviewProps) {
   const frameRef = useRef<HTMLDivElement>(null);
-  const [draggingBlur, setDraggingBlur] = useState(false);
+  const [dragTarget, setDragTarget] = useState<"mainBlur" | "logoBlur" | "watermark" | null>(null);
   const [previewSampleText, setPreviewSampleText] = useState(
     "မင်းဘာလို့ ငါ့နောက်ကို တောက်လျှောက် လိုက်နေတာလဲ!"
   );
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!draggingBlur || !frameRef.current) return;
+    if (!dragTarget || !frameRef.current) return;
     const rect = frameRef.current.getBoundingClientRect();
-    const relX = ((e.clientX - rect.left) / rect.width) * 100 - settings.blurW / 2;
-    const relY = ((e.clientY - rect.top) / rect.height) * 100 - settings.blurH / 2;
-    onUpdateSetting("blurX", Math.round(Math.max(0, Math.min(100 - settings.blurW, relX))));
-    onUpdateSetting("blurY", Math.round(Math.max(0, Math.min(100 - settings.blurH, relY))));
+    if (dragTarget === "mainBlur") {
+      const relX = ((e.clientX - rect.left) / rect.width) * 100 - settings.blurW / 2;
+      const relY = ((e.clientY - rect.top) / rect.height) * 100 - settings.blurH / 2;
+      onUpdateSetting("blurX", Math.round(Math.max(0, Math.min(100 - settings.blurW, relX))));
+      onUpdateSetting("blurY", Math.round(Math.max(0, Math.min(100 - settings.blurH, relY))));
+    } else if (dragTarget === "logoBlur") {
+      const relX = ((e.clientX - rect.left) / rect.width) * 100 - settings.logoBlurW / 2;
+      const relY = ((e.clientY - rect.top) / rect.height) * 100 - settings.logoBlurH / 2;
+      onUpdateSetting("logoBlurX", Math.round(Math.max(0, Math.min(100 - settings.logoBlurW, relX))));
+      onUpdateSetting("logoBlurY", Math.round(Math.max(0, Math.min(100 - settings.logoBlurH, relY))));
+    } else if (dragTarget === "watermark") {
+      const relX = ((e.clientX - rect.left) / rect.width) * 100;
+      const relY = ((e.clientY - rect.top) / rect.height) * 100;
+      onUpdateSetting("watermarkX", Math.round(Math.max(5, Math.min(95, relX))));
+      onUpdateSetting("watermarkY", Math.round(Math.max(5, Math.min(95, relY))));
+    }
   };
 
-  // Dynamic font size preview proportional to blur box width & text length
+  // Dynamic auto-fit or manual font size preview proportional to frame width
   const charLen = previewSampleText.trim().length;
-  const previewFontSize =
-    charLen > 85 ? 11 : charLen > 50 ? 13 : charLen > 24 ? 15 : 17;
+  const previewFontSize = settings.autoFontSize
+    ? charLen > 85
+      ? 11
+      : charLen > 50
+      ? 13
+      : charLen > 24
+      ? 15
+      : 17
+    : Math.max(10, Math.round(settings.manualFontSize * 0.36));
 
   if (!job) {
     return (
@@ -135,15 +154,8 @@ export function StudioPreview({
         <div
           ref={frameRef}
           onPointerMove={handlePointerMove}
-          onPointerUp={() => setDraggingBlur(false)}
-          onPointerLeave={() => setDraggingBlur(false)}
-          style={
-            settings.enableBorder
-              ? {
-                  boxShadow: `inset 0 0 0 ${settings.borderWidth}px ${settings.borderColor}`,
-                }
-              : undefined
-          }
+          onPointerUp={() => setDragTarget(null)}
+          onPointerLeave={() => setDragTarget(null)}
           className={`relative bg-black overflow-hidden rounded-lg shadow-2xl flex items-center justify-center select-none ${
             ASPECT_CONTAINER_CLASS[settings.aspectRatio]
           }`}
@@ -161,6 +173,43 @@ export function StudioPreview({
                 : undefined
             }
           />
+
+          {/* Inset Video Border Frame Preview */}
+          {settings.enableBorder && (
+            <div
+              style={{
+                inset: `${Math.round((settings.borderGap ?? 14) * 0.3)}px`,
+                borderWidth: `${Math.max(1, Math.round((settings.borderWidth || 6) * 0.45))}px`,
+                borderColor: settings.borderColor,
+                borderStyle: "solid",
+              }}
+              className="absolute pointer-events-none rounded-sm opacity-90"
+            />
+          )}
+
+          {/* Independent Draggable Logo / Title Blur Box */}
+          {settings.enableLogoBlur && (
+            <div
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                setDragTarget("logoBlur");
+              }}
+              title="Drag to reposition Logo / Title Blur Box"
+              style={{
+                left: `${settings.logoBlurX}%`,
+                top: `${settings.logoBlurY}%`,
+                width: `${settings.logoBlurW}%`,
+                height: `${settings.logoBlurH}%`,
+                backdropFilter: `blur(${Math.max(4, Math.round((settings.logoBlurStrength ?? 60) / 4))}px)`,
+                backgroundColor: "rgba(15, 23, 42, 0.32)",
+              }}
+              className="absolute cursor-move border border-violet-400/80 rounded flex items-center justify-center hover:border-violet-300"
+            >
+              <span className="text-[9px] font-semibold tracking-wider uppercase text-violet-200/90 pointer-events-none select-none">
+                LOGO BLUR
+              </span>
+            </div>
+          )}
 
           {/* Channel Logo Overlay */}
           {logoUrl && (
@@ -182,12 +231,35 @@ export function StudioPreview({
             />
           )}
 
+          {/* Draggable Faint Text Watermark Preview */}
+          {settings.enableWatermark && settings.watermarkText.trim() && (
+            <div
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                setDragTarget("watermark");
+              }}
+              title="Drag to reposition watermark"
+              style={{
+                left: `${settings.watermarkX}%`,
+                top: `${settings.watermarkY}%`,
+                transform: "translate(-50%, -50%)",
+                opacity: Math.max(0.1, Math.min(0.9, settings.watermarkOpacity / 100)),
+                fontSize: `${Math.max(9, Math.round(settings.watermarkSize * 0.38))}px`,
+                fontFamily: settings.fontName,
+                textShadow: "0 1px 2px rgba(0,0,0,0.65)",
+              }}
+              className="absolute cursor-move font-semibold text-white whitespace-nowrap select-none px-1.5 py-0.5 rounded border border-transparent hover:border-white/25"
+            >
+              {settings.watermarkText}
+            </div>
+          )}
+
           {/* Draggable Blur Overlay Mask */}
           {settings.enableBlur && (
             <div
               onPointerDown={(e) => {
                 e.stopPropagation();
-                setDraggingBlur(true);
+                setDragTarget("mainBlur");
               }}
               title="Drag to reposition Blur Box"
               style={{

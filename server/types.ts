@@ -10,10 +10,18 @@ export interface StudioSettings {
   blurW: number; // % 20-100
   blurH: number; // % 5-40
   blurStrength: number; // 0-100
+  enableLogoBlur: boolean;
+  logoBlurX: number; // % 0-90
+  logoBlurY: number; // % 0-90
+  logoBlurW: number; // % 8-60
+  logoBlurH: number; // % 4-30
+  logoBlurStrength: number; // 15-100
   voice: string;
   speechSpeed: number; // 0.8 - 1.4
   enableSubtitles: boolean;
   subOverBlur: boolean;
+  autoFontSize: boolean;
+  manualFontSize: number; // 20 - 64
   fontName: "Noto Sans Myanmar" | "Noto Serif Myanmar";
   textColor: string;
   strokeColor: string;
@@ -23,6 +31,7 @@ export interface StudioSettings {
   enableBorder: boolean;
   borderColor: string;
   borderWidth: number;
+  borderGap: number; // px 0 - 48
   enableFreezeFrame: boolean;
   freezeInterval: number; // seconds
   freezeDuration: number; // seconds
@@ -32,6 +41,12 @@ export interface StudioSettings {
   logoX: number; // % 0 - 90
   logoY: number; // % 0 - 90
   bgmVolume: number; // 0 - 100
+  enableWatermark: boolean;
+  watermarkText: string;
+  watermarkOpacity: number; // % 10 - 70
+  watermarkSize: number; // 18 - 64
+  watermarkX: number; // % 0 - 90
+  watermarkY: number; // % 0 - 90
 }
 
 export interface DialoguePart {

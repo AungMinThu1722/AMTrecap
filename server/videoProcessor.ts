@@ -3,7 +3,7 @@ import { promisify } from "util";
 import fs from "fs";
 import path from "path";
 import { getMediaInfo, generateTtsAudio } from "./ttsEngine.ts";
-import { createAssSubtitle } from "./subtitleGen.ts";
+import { createAssSubtitle, createWatermarkAss } from "./subtitleGen.ts";
 import { transcribeAudioChunk } from "./geminiService.ts";
 import type { AspectRatioKey, DialoguePart, StudioSettings } from "./types.ts";
 
@@ -341,6 +341,7 @@ export async function renderDubbedClip(
   const ttsRaw = path.join(rendersDir, `tts_raw_${partId}.wav`);
   const ttsAdj = path.join(rendersDir, `tts_adj_${partId}.wav`);
   const subAss = path.join(rendersDir, `sub_${partId}.ass`);
+  const wmAss = path.join(rendersDir, `wm_${partId}.ass`);
   const outMp4 = path.join(rendersDir, `rendered_part_${partId}.mp4`);
 
   const ttsText = (part.translatedText || part.sourceText || "").trim();
@@ -428,7 +429,7 @@ export async function renderDubbedClip(
     outH = dims[1];
   }
 
-  // Generate Dynamic Auto-Scaled .ass Myanmar Subtitle
+  // Generate Dynamic Auto-Scaled or Manual .ass Myanmar Subtitle
   if (hasSpeech && settings.enableSubtitles) {
     createAssSubtitle({
       text: ttsText,
@@ -441,11 +442,29 @@ export async function renderDubbedClip(
       blurW: settings.blurW,
       blurH: settings.blurH,
       subOverBlur: settings.subOverBlur,
+      autoFontSize: settings.autoFontSize,
+      manualFontSize: settings.manualFontSize,
       fontName: settings.fontName,
       textColor: settings.textColor,
       strokeColor: settings.strokeColor,
       strokeWidth: settings.strokeWidth,
       boxOpacity: settings.boxOpacity,
+    });
+  }
+
+  // Generate Faint Manual Text Watermark .ass
+  if (settings.enableWatermark && settings.watermarkText?.trim()) {
+    createWatermarkAss({
+      text: settings.watermarkText,
+      duration: finalDur,
+      outputPath: wmAss,
+      videoWidth: outW,
+      videoHeight: outH,
+      opacity: settings.watermarkOpacity ?? 25,
+      fontSize: settings.watermarkSize ?? 28,
+      xPct: settings.watermarkX ?? 50,
+      yPct: settings.watermarkY ?? 48,
+      fontName: settings.fontName || "Noto Sans Myanmar",
     });
   }
 
@@ -505,11 +524,29 @@ export async function renderDubbedClip(
     }
   }
 
-  // Video Border Frame
-  if (settings.enableBorder) {
-    const bw = Math.max(2, Math.round(settings.borderWidth));
+  // Independent Logo / Title Blur Box (unrestricted position)
+  if (settings.enableLogoBlur) {
+    const lbx = Math.max(0, Math.min(outW - 24, Math.round(outW * ((settings.logoBlurX ?? 68) / 100))));
+    const lby = Math.max(0, Math.min(outH - 24, Math.round(outH * ((settings.logoBlurY ?? 4) / 100))));
+    const lbw = ensureEven(Math.max(24, Math.min(outW - lbx, outW * ((settings.logoBlurW ?? 28) / 100))));
+    const lbh = ensureEven(Math.max(24, Math.min(outH - lby, outH * ((settings.logoBlurH ?? 8) / 100))));
+    const lStrength = Math.max(4, Math.min(28, Math.round((settings.logoBlurStrength ?? 60) / 3.5)));
+
+    filterParts.push(`[${currentLabel}]split[main_v2][lblur_src]`);
     filterParts.push(
-      `[${currentLabel}]drawbox=x=12:y=12:w=iw-24:h=ih-24:color=${settings.borderColor.replace("#", "0x")}@0.85:t=${bw}[after_border]`
+      `[lblur_src]crop=${lbw}:${lbh}:${lbx}:${lby},boxblur=${lStrength}:2[lblurred]`
+    );
+    filterParts.push(`[main_v2][lblurred]overlay=${lbx}:${lby}[after_lblur]`);
+    currentLabel = "after_lblur";
+  }
+
+  // Video Border Frame (manual thickness, separation gap & color)
+  if (settings.enableBorder) {
+    const bw = Math.max(2, Math.round(settings.borderWidth || 6));
+    const gap = Math.max(0, Math.min(Math.floor(Math.min(outW, outH) / 6), Math.round(settings.borderGap ?? 14)));
+    const rawColor = (settings.borderColor || "#E2E8F0").replace("#", "0x");
+    filterParts.push(
+      `[${currentLabel}]drawbox=x=${gap}:y=${gap}:w=iw-${gap * 2}:h=ih-${gap * 2}:color=${rawColor}@0.90:t=${bw}[after_border]`
     );
     currentLabel = "after_border";
   }
@@ -553,7 +590,13 @@ export async function renderDubbedClip(
     currentLabel = "after_logo";
   }
 
-  // Burn-in Auto-Scaled ASS Subtitles
+  // Burn-in Faint Text Watermark
+  if (settings.enableWatermark && settings.watermarkText?.trim() && fs.existsSync(wmAss)) {
+    filterParts.push(`[${currentLabel}]ass=${path.basename(wmAss)}[after_wm]`);
+    currentLabel = "after_wm";
+  }
+
+  // Burn-in Auto-Scaled or Manual ASS Subtitles
   if (hasSpeech && settings.enableSubtitles && fs.existsSync(subAss)) {
     filterParts.push(`[${currentLabel}]ass=${path.basename(subAss)}[outv]`);
     currentLabel = "outv";
@@ -608,6 +651,7 @@ export async function renderDubbedClip(
   fs.rmSync(ttsRaw, { force: true });
   fs.rmSync(ttsAdj, { force: true });
   fs.rmSync(subAss, { force: true });
+  fs.rmSync(wmAss, { force: true });
 
   return {
     outputPath: outMp4,

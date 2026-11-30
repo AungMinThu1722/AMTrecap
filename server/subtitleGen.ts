@@ -202,6 +202,8 @@ export interface AssSubtitleOptions {
   blurW: number;
   blurH: number;
   subOverBlur: boolean;
+  autoFontSize?: boolean;
+  manualFontSize?: number;
   fontName: string;
   textColor: string;
   strokeColor: string;
@@ -218,18 +220,25 @@ export function createAssSubtitle(opts: AssSubtitleOptions): void {
   const centerY = Math.round(opts.videoHeight * (targetY / 100));
 
   const cues = splitMyanmarSubtitleCues(opts.text, 52);
-  const measured = cues.map((cue) =>
-    calculateAutoFontAndWrap(cue, boxW, boxH, opts.videoWidth)
-  );
-  // Keep font size consistent across cues in the same clip
-  const unifiedFontSize = Math.max(
-    24,
-    Math.min(...measured.map((m) => m.fontSize))
-  );
+  let unifiedFontSize: number;
+
+  if (opts.autoFontSize === false && typeof opts.manualFontSize === "number") {
+    const scale = opts.videoWidth / 1080;
+    unifiedFontSize = Math.max(18, Math.min(72, Math.round(opts.manualFontSize * scale)));
+  } else {
+    const measured = cues.map((cue) =>
+      calculateAutoFontAndWrap(cue, boxW, boxH, opts.videoWidth)
+    );
+    // Keep font size consistent across cues in the same clip
+    unifiedFontSize = Math.max(
+      24,
+      Math.min(...measured.map((m) => m.fontSize))
+    );
+  }
 
   // Re-wrap using unifiedFontSize so line breaks stay crisp and centered
   const baseClusterWidth = unifiedFontSize * 0.62;
-  const unifiedMaxUnits = Math.max(12, Math.floor((boxW * 0.88) / baseClusterWidth));
+  const unifiedMaxUnits = Math.max(10, Math.floor((boxW * 0.88) / baseClusterWidth));
   const wrappedCues = cues.map((cue) =>
     wrapMyanmarText(cue, unifiedMaxUnits).join("\\N")
   );
@@ -270,6 +279,54 @@ Style: Default,${opts.fontName},${unifiedFontSize},${primaryCol},&H000000FF,${ou
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 ${dialogueLines.join("\n")}
+`;
+
+  fs.writeFileSync(opts.outputPath, content, "utf-8");
+}
+
+export interface WatermarkAssOptions {
+  text: string;
+  duration: number;
+  outputPath: string;
+  videoWidth: number;
+  videoHeight: number;
+  opacity: number; // 10 - 70%
+  fontSize: number; // px on 1080p scale
+  xPct: number; // 0 - 100
+  yPct: number; // 0 - 100
+  fontName: string;
+}
+
+export function createWatermarkAss(opts: WatermarkAssOptions): void {
+  const cleanText = opts.text.replace(/\r?\n/g, " ").trim();
+  if (!cleanText) return;
+
+  const safeOpacity = Math.max(5, Math.min(90, opts.opacity));
+  const alphaByte = Math.round((1 - safeOpacity / 100) * 255);
+  const shadowAlpha = Math.min(255, alphaByte + 45);
+
+  const primaryCol = hexToAssColor("#FFFFFF", alphaByte);
+  const outlineCol = hexToAssColor("#000000", shadowAlpha);
+
+  const scale = opts.videoWidth / 1080;
+  const scaledSize = Math.max(16, Math.min(72, Math.round(opts.fontSize * scale)));
+  const posX = Math.round(opts.videoWidth * (Math.max(5, Math.min(95, opts.xPct)) / 100));
+  const posY = Math.round(opts.videoHeight * (Math.max(5, Math.min(95, opts.yPct)) / 100));
+
+  const content = `[Script Info]
+ScriptType: v4.00+
+PlayResX: ${opts.videoWidth}
+PlayResY: ${opts.videoHeight}
+WrapStyle: 0
+ScaledBorderAndShadow: yes
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Watermark,${opts.fontName},${scaledSize},${primaryCol},&H000000FF,${outlineCol},&HFF000000,1,0,0,0,100,100,0,0,1,1.2,0,5,10,10,10,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,${formatAssTime(0)},${formatAssTime(Math.max(0.5, opts.duration))},Watermark,,0,0,0,,{\\pos(${posX},${posY})}${cleanText}
 `;
 
   fs.writeFileSync(opts.outputPath, content, "utf-8");

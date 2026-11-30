@@ -38,6 +38,7 @@ export function SettingsSidebar({
   onProceedSplit,
 }: SettingsSidebarProps) {
   const [section, setSection] = useState<SectionTab>("canvas");
+  const [blurTab, setBlurTab] = useState<"main" | "logo">("main");
   const [samplingVoice, setSamplingVoice] = useState(false);
 
   const handlePlaySample = async () => {
@@ -136,114 +137,237 @@ export function SettingsSidebar({
             </div>
 
             <div className="border-t border-slate-800/80 pt-4 space-y-3.5">
-              <div className="flex items-center justify-between">
-                <div>
-                  <div className="text-sm font-medium text-slate-200">Blur Overlay Mask</div>
-                  <div className="text-xs text-slate-400">Hides Chinese captions &amp; anchors Myanmar text</div>
-                </div>
-                <input
-                  type="checkbox"
-                  checked={settings.enableBlur}
-                  onChange={(e) => onUpdateSetting("enableBlur", e.target.checked)}
-                  className="w-4 h-4 accent-indigo-500 cursor-pointer"
-                />
+              {/* 2-Tab Blur Mask Switcher matching screenshot */}
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setBlurTab("main")}
+                  className={`py-2 px-2 rounded-lg text-xs font-medium border transition-colors ${
+                    blurTab === "main"
+                      ? "bg-indigo-600/20 border-indigo-500 text-indigo-200"
+                      : "bg-[#0B0F17] border-slate-800 text-slate-400 hover:text-slate-200"
+                  }`}
+                >
+                  Subtitle / Main Blur
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setBlurTab("logo")}
+                  className={`py-2 px-2 rounded-lg text-xs font-medium border transition-colors ${
+                    blurTab === "logo"
+                      ? "bg-violet-600/20 border-violet-500 text-violet-200"
+                      : "bg-[#0B0F17] border-slate-800 text-slate-400 hover:text-slate-200"
+                  }`}
+                >
+                  Logo / Title Blur
+                </button>
               </div>
 
-              {settings.enableBlur && (
+              {blurTab === "main" ? (
                 <>
-                  <div className="grid grid-cols-2 gap-2">
-                    {[
-                      { id: "box" as const, label: "Box Blur" },
-                      { id: "filmstrip" as const, label: "Film Strip" },
-                    ].map((st) => (
-                      <button
-                        key={st.id}
-                        type="button"
-                        onClick={() => onUpdateSetting("blurStyle", st.id)}
-                        className={`py-1.5 rounded-lg text-xs font-medium border ${
-                          settings.blurStyle === st.id
-                            ? "bg-indigo-600/20 border-indigo-500 text-indigo-200"
-                            : "bg-[#0B0F17] border-slate-800 text-slate-400"
-                        }`}
-                      >
-                        {st.label}
-                      </button>
-                    ))}
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <div className="text-sm font-medium text-slate-200">Enable Blur Mask</div>
+                      <div className="text-xs text-slate-400">Hides Chinese captions &amp; anchors Myanmar text</div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={settings.enableBlur}
+                      onChange={(e) => onUpdateSetting("enableBlur", e.target.checked)}
+                      className="w-4 h-4 accent-indigo-500 cursor-pointer"
+                    />
                   </div>
 
-                  <div className="grid grid-cols-2 gap-x-4 gap-y-3 text-xs">
-                    <div>
-                      <div className="flex justify-between text-slate-400 mb-1">
-                        <span>Position X</span>
-                        <span className="font-mono tabular-nums text-slate-200">{settings.blurX}%</span>
+                  {settings.enableBlur && (
+                    <>
+                      <div className="grid grid-cols-2 gap-2">
+                        {[
+                          { id: "box" as const, label: "Box Blur" },
+                          { id: "filmstrip" as const, label: "Film Strip" },
+                        ].map((st) => (
+                          <button
+                            key={st.id}
+                            type="button"
+                            onClick={() => onUpdateSetting("blurStyle", st.id)}
+                            className={`py-1.5 rounded-lg text-xs font-medium border ${
+                              settings.blurStyle === st.id
+                                ? "bg-indigo-600/20 border-indigo-500 text-indigo-200"
+                                : "bg-[#0B0F17] border-slate-800 text-slate-400"
+                            }`}
+                          >
+                            {st.label}
+                          </button>
+                        ))}
                       </div>
-                      <input
-                        type="range"
-                        min={0}
-                        max={80}
-                        value={settings.blurX}
-                        onChange={(e) => onUpdateSetting("blurX", Number(e.target.value))}
-                        className="w-full"
-                      />
-                    </div>
-                    <div>
-                      <div className="flex justify-between text-slate-400 mb-1">
-                        <span>Position Y</span>
-                        <span className="font-mono tabular-nums text-slate-200">{settings.blurY}%</span>
+
+                      <div className="grid grid-cols-2 gap-x-4 gap-y-3 text-xs">
+                        <div>
+                          <div className="flex justify-between text-slate-400 mb-1">
+                            <span>Position X</span>
+                            <span className="font-mono tabular-nums text-slate-200">{settings.blurX}%</span>
+                          </div>
+                          <input
+                            type="range"
+                            min={0}
+                            max={80}
+                            value={settings.blurX}
+                            onChange={(e) => onUpdateSetting("blurX", Number(e.target.value))}
+                            className="w-full"
+                          />
+                        </div>
+                        <div>
+                          <div className="flex justify-between text-slate-400 mb-1">
+                            <span>Position Y</span>
+                            <span className="font-mono tabular-nums text-slate-200">{settings.blurY}%</span>
+                          </div>
+                          <input
+                            type="range"
+                            min={0}
+                            max={90}
+                            value={settings.blurY}
+                            onChange={(e) => onUpdateSetting("blurY", Number(e.target.value))}
+                            className="w-full"
+                          />
+                        </div>
+                        <div>
+                          <div className="flex justify-between text-slate-400 mb-1">
+                            <span>Width</span>
+                            <span className="font-mono tabular-nums text-slate-200">{settings.blurW}%</span>
+                          </div>
+                          <input
+                            type="range"
+                            min={20}
+                            max={100}
+                            value={settings.blurW}
+                            onChange={(e) => onUpdateSetting("blurW", Number(e.target.value))}
+                            className="w-full"
+                          />
+                        </div>
+                        <div>
+                          <div className="flex justify-between text-slate-400 mb-1">
+                            <span>Height</span>
+                            <span className="font-mono tabular-nums text-slate-200">{settings.blurH}%</span>
+                          </div>
+                          <input
+                            type="range"
+                            min={6}
+                            max={40}
+                            value={settings.blurH}
+                            onChange={(e) => onUpdateSetting("blurH", Number(e.target.value))}
+                            className="w-full"
+                          />
+                        </div>
                       </div>
-                      <input
-                        type="range"
-                        min={0}
-                        max={90}
-                        value={settings.blurY}
-                        onChange={(e) => onUpdateSetting("blurY", Number(e.target.value))}
-                        className="w-full"
-                      />
-                    </div>
+
+                      {settings.blurStyle === "box" && (
+                        <div className="text-xs">
+                          <div className="flex justify-between text-slate-400 mb-1">
+                            <span>Blur Strength</span>
+                            <span className="font-mono tabular-nums text-slate-200">{settings.blurStrength}%</span>
+                          </div>
+                          <input
+                            type="range"
+                            min={15}
+                            max={100}
+                            value={settings.blurStrength}
+                            onChange={(e) => onUpdateSetting("blurStrength", Number(e.target.value))}
+                            className="w-full"
+                          />
+                        </div>
+                      )}
+                    </>
+                  )}
+                </>
+              ) : (
+                <>
+                  <div className="flex items-center justify-between">
                     <div>
-                      <div className="flex justify-between text-slate-400 mb-1">
-                        <span>Width</span>
-                        <span className="font-mono tabular-nums text-slate-200">{settings.blurW}%</span>
-                      </div>
-                      <input
-                        type="range"
-                        min={20}
-                        max={100}
-                        value={settings.blurW}
-                        onChange={(e) => onUpdateSetting("blurW", Number(e.target.value))}
-                        className="w-full"
-                      />
+                      <div className="text-sm font-medium text-slate-200">Enable Logo / Title Blur</div>
+                      <div className="text-xs text-slate-400">Independent box to cover source watermarks/titles</div>
                     </div>
-                    <div>
-                      <div className="flex justify-between text-slate-400 mb-1">
-                        <span>Height</span>
-                        <span className="font-mono tabular-nums text-slate-200">{settings.blurH}%</span>
-                      </div>
-                      <input
-                        type="range"
-                        min={6}
-                        max={40}
-                        value={settings.blurH}
-                        onChange={(e) => onUpdateSetting("blurH", Number(e.target.value))}
-                        className="w-full"
-                      />
-                    </div>
+                    <input
+                      type="checkbox"
+                      checked={settings.enableLogoBlur}
+                      onChange={(e) => onUpdateSetting("enableLogoBlur", e.target.checked)}
+                      className="w-4 h-4 accent-violet-500 cursor-pointer"
+                    />
                   </div>
 
-                  {settings.blurStyle === "box" && (
-                    <div className="text-xs">
-                      <div className="flex justify-between text-slate-400 mb-1">
-                        <span>Blur Strength</span>
-                        <span className="font-mono tabular-nums text-slate-200">{settings.blurStrength}%</span>
+                  {settings.enableLogoBlur && (
+                    <div className="space-y-3 text-xs">
+                      <div className="grid grid-cols-2 gap-x-4 gap-y-3">
+                        <div>
+                          <div className="flex justify-between text-slate-400 mb-1">
+                            <span>X Position</span>
+                            <span className="font-mono tabular-nums text-slate-200">{settings.logoBlurX}%</span>
+                          </div>
+                          <input
+                            type="range"
+                            min={0}
+                            max={90}
+                            value={settings.logoBlurX}
+                            onChange={(e) => onUpdateSetting("logoBlurX", Number(e.target.value))}
+                            className="w-full"
+                          />
+                        </div>
+                        <div>
+                          <div className="flex justify-between text-slate-400 mb-1">
+                            <span>Y Position</span>
+                            <span className="font-mono tabular-nums text-slate-200">{settings.logoBlurY}%</span>
+                          </div>
+                          <input
+                            type="range"
+                            min={0}
+                            max={90}
+                            value={settings.logoBlurY}
+                            onChange={(e) => onUpdateSetting("logoBlurY", Number(e.target.value))}
+                            className="w-full"
+                          />
+                        </div>
+                        <div>
+                          <div className="flex justify-between text-slate-400 mb-1">
+                            <span>Width</span>
+                            <span className="font-mono tabular-nums text-slate-200">{settings.logoBlurW}%</span>
+                          </div>
+                          <input
+                            type="range"
+                            min={8}
+                            max={60}
+                            value={settings.logoBlurW}
+                            onChange={(e) => onUpdateSetting("logoBlurW", Number(e.target.value))}
+                            className="w-full"
+                          />
+                        </div>
+                        <div>
+                          <div className="flex justify-between text-slate-400 mb-1">
+                            <span>Height</span>
+                            <span className="font-mono tabular-nums text-slate-200">{settings.logoBlurH}%</span>
+                          </div>
+                          <input
+                            type="range"
+                            min={4}
+                            max={30}
+                            value={settings.logoBlurH}
+                            onChange={(e) => onUpdateSetting("logoBlurH", Number(e.target.value))}
+                            className="w-full"
+                          />
+                        </div>
                       </div>
-                      <input
-                        type="range"
-                        min={15}
-                        max={100}
-                        value={settings.blurStrength}
-                        onChange={(e) => onUpdateSetting("blurStrength", Number(e.target.value))}
-                        className="w-full"
-                      />
+
+                      <div>
+                        <div className="flex justify-between text-slate-400 mb-1">
+                          <span>Logo Blur Strength</span>
+                          <span className="font-mono tabular-nums text-slate-200">{settings.logoBlurStrength}%</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={15}
+                          max={100}
+                          value={settings.logoBlurStrength}
+                          onChange={(e) => onUpdateSetting("logoBlurStrength", Number(e.target.value))}
+                          className="w-full"
+                        />
+                      </div>
                     </div>
                   )}
                 </>
@@ -353,6 +477,54 @@ export function SettingsSidebar({
                     onChange={(e) => onUpdateSetting("subOverBlur", e.target.checked)}
                     className="w-4 h-4 accent-indigo-500"
                   />
+                </div>
+
+                {/* Font Size Auto vs Manual */}
+                <div className="space-y-2 pt-1">
+                  <div className="flex items-center justify-between">
+                    <span className="text-slate-300">Font Size Mode</span>
+                    <div className="flex items-center gap-1 bg-[#0B0F17] p-0.5 rounded-md border border-slate-800">
+                      <button
+                        type="button"
+                        onClick={() => onUpdateSetting("autoFontSize", true)}
+                        className={`px-2.5 py-1 rounded text-[11px] font-medium ${
+                          settings.autoFontSize
+                            ? "bg-indigo-600 text-white"
+                            : "text-slate-400 hover:text-slate-200"
+                        }`}
+                      >
+                        Auto Fit
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onUpdateSetting("autoFontSize", false)}
+                        className={`px-2.5 py-1 rounded text-[11px] font-medium ${
+                          !settings.autoFontSize
+                            ? "bg-indigo-600 text-white"
+                            : "text-slate-400 hover:text-slate-200"
+                        }`}
+                      >
+                        Manual
+                      </button>
+                    </div>
+                  </div>
+                  {!settings.autoFontSize && (
+                    <div>
+                      <div className="flex justify-between text-slate-400 mb-1">
+                        <span>Subtitle Size</span>
+                        <span className="font-mono tabular-nums text-slate-200">{settings.manualFontSize}px</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={20}
+                        max={64}
+                        step={2}
+                        value={settings.manualFontSize}
+                        onChange={(e) => onUpdateSetting("manualFontSize", Number(e.target.value))}
+                        className="w-full"
+                      />
+                    </div>
+                  )}
                 </div>
 
                 <div>
@@ -543,6 +715,97 @@ export function SettingsSidebar({
                 </div>
               )}
             </div>
+
+            {/* Manual Faint Text Watermark */}
+            <div className="border-t border-slate-800/80 pt-4 space-y-3 text-xs">
+              <div className="flex items-center justify-between">
+                <div>
+                  <div className="text-sm font-medium text-slate-200">Faint Text Watermark</div>
+                  <div className="text-xs text-slate-400">Type your own handle/credit subtly over video</div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={settings.enableWatermark}
+                  onChange={(e) => onUpdateSetting("enableWatermark", e.target.checked)}
+                  className="w-4 h-4 accent-indigo-500 cursor-pointer"
+                />
+              </div>
+
+              {settings.enableWatermark && (
+                <div className="space-y-3">
+                  <div>
+                    <label className="text-slate-400 block mb-1">Watermark Text (Manual)</label>
+                    <input
+                      type="text"
+                      value={settings.watermarkText}
+                      onChange={(e) => onUpdateSetting("watermarkText", e.target.value)}
+                      placeholder="e.g. @KG_Recap or မြန်မာစာတန်း..."
+                      className="w-full bg-[#0B0F17] border border-slate-800 focus:border-indigo-500 rounded-lg px-3 py-2 text-xs text-slate-100 outline-none"
+                    />
+                  </div>
+                  <div className="grid grid-cols-2 gap-x-4 gap-y-2.5">
+                    <div>
+                      <div className="flex justify-between text-slate-400 mb-1">
+                        <span>Opacity (Faint)</span>
+                        <span className="font-mono tabular-nums text-slate-200">{settings.watermarkOpacity}%</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={10}
+                        max={75}
+                        step={5}
+                        value={settings.watermarkOpacity}
+                        onChange={(e) => onUpdateSetting("watermarkOpacity", Number(e.target.value))}
+                        className="w-full"
+                      />
+                    </div>
+                    <div>
+                      <div className="flex justify-between text-slate-400 mb-1">
+                        <span>Text Size</span>
+                        <span className="font-mono tabular-nums text-slate-200">{settings.watermarkSize}px</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={18}
+                        max={64}
+                        step={2}
+                        value={settings.watermarkSize}
+                        onChange={(e) => onUpdateSetting("watermarkSize", Number(e.target.value))}
+                        className="w-full"
+                      />
+                    </div>
+                    <div>
+                      <div className="flex justify-between text-slate-400 mb-1">
+                        <span>Position X</span>
+                        <span className="font-mono tabular-nums text-slate-200">{settings.watermarkX}%</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={5}
+                        max={95}
+                        value={settings.watermarkX}
+                        onChange={(e) => onUpdateSetting("watermarkX", Number(e.target.value))}
+                        className="w-full"
+                      />
+                    </div>
+                    <div>
+                      <div className="flex justify-between text-slate-400 mb-1">
+                        <span>Position Y</span>
+                        <span className="font-mono tabular-nums text-slate-200">{settings.watermarkY}%</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={5}
+                        max={95}
+                        value={settings.watermarkY}
+                        onChange={(e) => onUpdateSetting("watermarkY", Number(e.target.value))}
+                        className="w-full"
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
           </div>
         )}
 
@@ -596,30 +859,90 @@ export function SettingsSidebar({
             <div className="border-t border-slate-800/80 pt-4 flex items-center justify-between">
               <div>
                 <div className="text-sm font-medium text-slate-200">Video Border Frame</div>
-                <div className="text-xs text-slate-400">Adds clean inset frame around video</div>
+                <div className="text-xs text-slate-400">Manual color, thickness &amp; edge gap</div>
               </div>
               <input
                 type="checkbox"
                 checked={settings.enableBorder}
                 onChange={(e) => onUpdateSetting("enableBorder", e.target.checked)}
-                className="w-4 h-4 accent-indigo-500"
+                className="w-4 h-4 accent-indigo-500 cursor-pointer"
               />
             </div>
 
             {settings.enableBorder && (
-              <div>
-                <div className="flex justify-between text-slate-400 mb-1">
-                  <span>Border Stroke</span>
-                  <span className="font-mono tabular-nums text-slate-200">{settings.borderWidth}px</span>
+              <div className="space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-slate-400">Border Color</span>
+                  <div className="flex items-center gap-2">
+                    {["#E2E8F0", "#FDE047", "#38BDF8", "#F472B6", "#4ADE80"].map((c) => (
+                      <button
+                        key={c}
+                        type="button"
+                        onClick={() => onUpdateSetting("borderColor", c)}
+                        style={{ backgroundColor: c }}
+                        aria-label={`Border color ${c}`}
+                        className={`w-5 h-5 rounded-full border-2 ${
+                          settings.borderColor.toLowerCase() === c.toLowerCase()
+                            ? "border-indigo-400 scale-110"
+                            : "border-slate-700"
+                        }`}
+                      />
+                    ))}
+                    <input
+                      type="color"
+                      value={settings.borderColor}
+                      onChange={(e) => onUpdateSetting("borderColor", e.target.value)}
+                      aria-label="Custom border color"
+                      className="w-7 h-6 rounded bg-transparent border border-slate-700 cursor-pointer"
+                    />
+                  </div>
                 </div>
-                <input
-                  type="range"
-                  min={2}
-                  max={12}
-                  value={settings.borderWidth}
-                  onChange={(e) => onUpdateSetting("borderWidth", Number(e.target.value))}
-                  className="w-full"
-                />
+
+                <div>
+                  <div className="flex justify-between text-slate-400 mb-1">
+                    <span>Border Stroke Thickness</span>
+                    <span className="font-mono tabular-nums text-slate-200">~{settings.borderWidth}px</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={2}
+                    max={24}
+                    step={1}
+                    value={settings.borderWidth}
+                    onChange={(e) => onUpdateSetting("borderWidth", Number(e.target.value))}
+                    className="w-full"
+                  />
+                </div>
+
+                <div>
+                  <div className="flex justify-between text-slate-400 mb-1">
+                    <span>Edge Separation Gap</span>
+                    <span className="font-mono tabular-nums text-slate-200">~{settings.borderGap}px</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={48}
+                    step={1}
+                    value={settings.borderGap}
+                    onChange={(e) => onUpdateSetting("borderGap", Number(e.target.value))}
+                    className="w-full"
+                  />
+                </div>
+
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onUpdateSetting("borderColor", "#E2E8F0");
+                      onUpdateSetting("borderWidth", 6);
+                      onUpdateSetting("borderGap", 14);
+                    }}
+                    className="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-[11px] text-slate-300"
+                  >
+                    Reset Default
+                  </button>
+                </div>
               </div>
             )}
           </div>

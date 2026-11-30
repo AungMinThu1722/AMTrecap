@@ -10,10 +10,18 @@ export interface StudioSettings {
   blurW: number;
   blurH: number;
   blurStrength: number;
+  enableLogoBlur: boolean;
+  logoBlurX: number;
+  logoBlurY: number;
+  logoBlurW: number;
+  logoBlurH: number;
+  logoBlurStrength: number;
   voice: string;
   speechSpeed: number;
   enableSubtitles: boolean;
   subOverBlur: boolean;
+  autoFontSize: boolean;
+  manualFontSize: number;
   fontName: "Noto Sans Myanmar" | "Noto Serif Myanmar";
   textColor: string;
   strokeColor: string;
@@ -23,6 +31,7 @@ export interface StudioSettings {
   enableBorder: boolean;
   borderColor: string;
   borderWidth: number;
+  borderGap: number;
   enableFreezeFrame: boolean;
   freezeInterval: number;
   freezeDuration: number;
@@ -32,6 +41,12 @@ export interface StudioSettings {
   logoX: number;
   logoY: number;
   bgmVolume: number;
+  enableWatermark: boolean;
+  watermarkText: string;
+  watermarkOpacity: number;
+  watermarkSize: number;
+  watermarkX: number;
+  watermarkY: number;
 }
 
 export const DEFAULT_SETTINGS: StudioSettings = {
@@ -44,10 +59,18 @@ export const DEFAULT_SETTINGS: StudioSettings = {
   blurW: 84,
   blurH: 15,
   blurStrength: 60,
+  enableLogoBlur: false,
+  logoBlurX: 68,
+  logoBlurY: 4,
+  logoBlurW: 28,
+  logoBlurH: 8,
+  logoBlurStrength: 60,
   voice: "my-MM-ThihaNeural",
   speechSpeed: 1.0,
   enableSubtitles: true,
   subOverBlur: true,
+  autoFontSize: true,
+  manualFontSize: 40,
   fontName: "Noto Sans Myanmar",
   textColor: "#FFFFFF",
   strokeColor: "#000000",
@@ -56,7 +79,8 @@ export const DEFAULT_SETTINGS: StudioSettings = {
   mirrorVideo: false,
   enableBorder: false,
   borderColor: "#E2E8F0",
-  borderWidth: 4,
+  borderWidth: 6,
+  borderGap: 14,
   enableFreezeFrame: false,
   freezeInterval: 6,
   freezeDuration: 2,
@@ -66,6 +90,12 @@ export const DEFAULT_SETTINGS: StudioSettings = {
   logoX: 78,
   logoY: 5,
   bgmVolume: 18,
+  enableWatermark: false,
+  watermarkText: "@KG_Recap",
+  watermarkOpacity: 25,
+  watermarkSize: 28,
+  watermarkX: 50,
+  watermarkY: 48,
 };
 
 export interface DialoguePart {
