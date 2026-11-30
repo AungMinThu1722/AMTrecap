@@ -258,7 +258,7 @@ export function SettingsSidebar({
             <div className="flex items-center justify-between">
               <div>
                 <div className="text-sm font-medium text-slate-200">AI Voiceover Model</div>
-                <div className="text-xs text-slate-400">Edge Neural TTS &amp; Gemini Neural Voices</div>
+                <div className="text-xs text-slate-400">Microsoft Edge Neural TTS ({voices.length} Voices)</div>
               </div>
               <button
                 type="button"
@@ -290,7 +290,7 @@ export function SettingsSidebar({
                   <div>
                     <div className="text-sm font-medium">{v.name}</div>
                     <div className="text-xs text-slate-400">
-                      {v.lang} · {v.gender} · {v.provider === "edge" ? "Edge Neural" : "Gemini TTS"}
+                      {v.lang} · {v.gender} · Edge Neural
                     </div>
                   </div>
                   <span

@@ -1,19 +1,24 @@
 import React, { useState } from "react";
 import {
   Play, Copy, ClipboardPaste, Sparkles, Download, CheckCircle2,
-  Loader2, Check, Film
+  Loader2, Check, Film, Volume2
 } from "lucide-react";
 import type { DialoguePart } from "../types/studio";
 
 interface TranslationSyncViewProps {
   parts: DialoguePart[];
+  selectedVoiceName: string;
+  speechSpeed: number;
   isBusy: boolean;
+  ttsGeneratingId: number | null;
   renderingId: number | null;
   onTranscribe: (language: string, workers: number) => void;
   onCopyAll: () => Promise<void>;
   onPasteAll: (rawText: string) => Promise<void>;
   onAutoTranslate: () => Promise<void>;
   onUpdatePartText: (partId: number, field: "sourceText" | "translatedText", val: string) => void;
+  onGenerateTtsPart: (partId: number) => Promise<void>;
+  onGenerateAllTts: () => Promise<void>;
   onRenderPart: (partId: number) => Promise<void>;
   onRenderAll: () => Promise<void>;
 }
@@ -26,13 +31,18 @@ function formatMmSs(sec: number): string {
 
 export function TranslationSyncView({
   parts,
+  selectedVoiceName,
+  speechSpeed,
   isBusy,
+  ttsGeneratingId,
   renderingId,
   onTranscribe,
   onCopyAll,
   onPasteAll,
   onAutoTranslate,
   onUpdatePartText,
+  onGenerateTtsPart,
+  onGenerateAllTts,
   onRenderPart,
   onRenderAll,
 }: TranslationSyncViewProps) {
@@ -56,95 +66,124 @@ export function TranslationSyncView({
     setPastedRaw("");
   };
 
+  const isRunningAny = isBusy || ttsGeneratingId !== null || renderingId !== null;
+
   return (
     <div className="space-y-6">
       {/* Control Toolbar */}
-      <div className="bg-[#111724] border border-slate-800/80 rounded-xl p-4 flex flex-wrap items-center justify-between gap-4">
-        <div className="flex flex-wrap items-center gap-3">
-          <select
-            value={sourceLang}
-            onChange={(e) => setSourceLang(e.target.value)}
-            className="bg-[#0B0F17] border border-slate-800 rounded-lg px-3 py-2 text-xs text-slate-200 outline-none"
-          >
-            <option value="zh">Source: Chinese</option>
-            <option value="en">Source: English</option>
-            <option value="ja">Source: Japanese</option>
-            <option value="th">Source: Thai</option>
-            <option value="my">Source: Myanmar</option>
-          </select>
+      <div className="bg-[#111724] border border-slate-800/80 rounded-xl p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-3">
+            <select
+              value={sourceLang}
+              onChange={(e) => setSourceLang(e.target.value)}
+              className="bg-[#0B0F17] border border-slate-800 rounded-lg px-3 py-2 text-xs text-slate-200 outline-none"
+            >
+              <option value="zh">Source: Chinese</option>
+              <option value="en">Source: English</option>
+              <option value="ja">Source: Japanese</option>
+              <option value="th">Source: Thai</option>
+              <option value="my">Source: Myanmar</option>
+            </select>
 
-          <div className="flex items-center gap-1 p-1 bg-[#0B0F17] border border-slate-800 rounded-lg text-xs">
-            {[1, 2, 3, 4].map((w) => (
-              <button
-                key={w}
-                type="button"
-                onClick={() => setWorkers(w)}
-                className={`px-2.5 py-1 rounded font-mono tabular-nums transition-colors ${
-                  workers === w
-                    ? "bg-indigo-600 text-white"
-                    : "text-slate-400 hover:text-slate-200"
-                }`}
-              >
-                {w}W
-              </button>
-            ))}
+            <div className="flex items-center gap-1 p-1 bg-[#0B0F17] border border-slate-800 rounded-lg text-xs">
+              {[1, 2, 3, 4].map((w) => (
+                <button
+                  key={w}
+                  type="button"
+                  onClick={() => setWorkers(w)}
+                  className={`px-2.5 py-1 rounded font-mono tabular-nums transition-colors ${
+                    workers === w
+                      ? "bg-indigo-600 text-white"
+                      : "text-slate-400 hover:text-slate-200"
+                  }`}
+                >
+                  {w}W
+                </button>
+              ))}
+            </div>
+
+            <button
+              type="button"
+              disabled={isRunningAny || parts.length === 0}
+              onClick={() => onTranscribe(sourceLang, workers)}
+              className="px-4 py-2 rounded-lg bg-cyan-600 hover:bg-cyan-500 disabled:opacity-40 text-xs font-semibold text-white flex items-center gap-1.5 whitespace-nowrap"
+            >
+              <Play className="w-3.5 h-3.5" />
+              Start Transcribing ({workers} Workers)
+            </button>
           </div>
 
-          <button
-            type="button"
-            disabled={isBusy || parts.length === 0}
-            onClick={() => onTranscribe(sourceLang, workers)}
-            className="px-4 py-2 rounded-lg bg-cyan-600 hover:bg-cyan-500 disabled:opacity-40 text-xs font-semibold text-white flex items-center gap-1.5 whitespace-nowrap"
-          >
-            <Play className="w-3.5 h-3.5" />
-            Start Transcribing ({workers} Workers)
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={parts.length === 0}
+              onClick={handleCopy}
+              className="px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-200 flex items-center gap-1.5 whitespace-nowrap"
+            >
+              {copied ? (
+                <Check className="w-3.5 h-3.5 text-emerald-400" />
+              ) : (
+                <Copy className="w-3.5 h-3.5" />
+              )}
+              {copied ? "Copied Prompt" : "Copy All (+AI)"}
+            </button>
+
+            <button
+              type="button"
+              disabled={parts.length === 0}
+              onClick={() => setPasteOpen(true)}
+              className="px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-200 flex items-center gap-1.5 whitespace-nowrap"
+            >
+              <ClipboardPaste className="w-3.5 h-3.5" />
+              Paste All
+            </button>
+
+            <button
+              type="button"
+              disabled={isRunningAny || parts.length === 0}
+              onClick={onAutoTranslate}
+              className="px-3.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-xs font-semibold text-white flex items-center gap-1.5 whitespace-nowrap"
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              Auto-Translate (Myanmar)
+            </button>
+          </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            disabled={parts.length === 0}
-            onClick={handleCopy}
-            className="px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-200 flex items-center gap-1.5 whitespace-nowrap"
-          >
-            {copied ? (
-              <Check className="w-3.5 h-3.5 text-emerald-400" />
-            ) : (
-              <Copy className="w-3.5 h-3.5" />
-            )}
-            {copied ? "Copied Prompt" : "Copy All (+AI)"}
-          </button>
+        {/* Dedicated Edge TTS & Render Pipeline Bar */}
+        <div className="pt-3 border-t border-slate-800/80 flex flex-wrap items-center justify-between gap-3">
+          <div className="text-xs text-slate-400">
+            Voiceover Engine: <span className="text-slate-200 font-medium">{selectedVoiceName}</span>
+            <span className="mx-1.5" aria-hidden="true">·</span>
+            <span className="font-mono tabular-nums">{speechSpeed.toFixed(2)}x</span>
+          </div>
 
-          <button
-            type="button"
-            disabled={parts.length === 0}
-            onClick={() => setPasteOpen(true)}
-            className="px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-200 flex items-center gap-1.5 whitespace-nowrap"
-          >
-            <ClipboardPaste className="w-3.5 h-3.5" />
-            Paste All
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={isRunningAny || parts.length === 0}
+              onClick={onGenerateAllTts}
+              className="px-4 py-2 rounded-lg bg-violet-600 hover:bg-violet-500 disabled:opacity-40 text-xs font-semibold text-white flex items-center gap-1.5 whitespace-nowrap"
+            >
+              {ttsGeneratingId !== null ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Volume2 className="w-3.5 h-3.5" />
+              )}
+              Generate Edge TTS (All)
+            </button>
 
-          <button
-            type="button"
-            disabled={isBusy || parts.length === 0}
-            onClick={onAutoTranslate}
-            className="px-3.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-xs font-semibold text-white flex items-center gap-1.5 whitespace-nowrap"
-          >
-            <Sparkles className="w-3.5 h-3.5" />
-            Auto-Translate (Myanmar)
-          </button>
-
-          <button
-            type="button"
-            disabled={isBusy || renderingId !== null || parts.length === 0}
-            onClick={onRenderAll}
-            className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-xs font-semibold text-white flex items-center gap-1.5 whitespace-nowrap"
-          >
-            <Film className="w-3.5 h-3.5" />
-            Render All Clips
-          </button>
+            <button
+              type="button"
+              disabled={isRunningAny || parts.length === 0}
+              onClick={onRenderAll}
+              className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-xs font-semibold text-white flex items-center gap-1.5 whitespace-nowrap"
+            >
+              <Film className="w-3.5 h-3.5" />
+              Render All Clips
+            </button>
+          </div>
         </div>
       </div>
 
@@ -156,13 +195,14 @@ export function TranslationSyncView({
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
           {parts.map((part) => {
+            const isTtsRunning = ttsGeneratingId === part.id;
             const isRenderingThis = renderingId === part.id;
             return (
               <div
                 key={part.id}
                 className="bg-[#111724] border border-slate-800/80 rounded-xl p-5 space-y-3.5"
               >
-                <div className="flex items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2 text-xs">
                     <span className="font-semibold text-slate-100">
                       Part #{part.id}
@@ -173,21 +213,42 @@ export function TranslationSyncView({
                     </span>
                   </div>
 
-                  <button
-                    type="button"
-                    disabled={isRenderingThis || isBusy}
-                    onClick={() => onRenderPart(part.id)}
-                    className="px-3.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-45 text-xs font-semibold text-white flex items-center gap-1.5 whitespace-nowrap"
-                  >
-                    {isRenderingThis ? (
-                      <>
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                        Syncing &amp; Rendering...
-                      </>
-                    ) : (
-                      <>Render Clip (Auto-Sync)</>
-                    )}
-                  </button>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={isRunningAny}
+                      onClick={() => onGenerateTtsPart(part.id)}
+                      className="px-3 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 disabled:opacity-45 text-xs font-semibold text-white flex items-center gap-1.5 whitespace-nowrap"
+                    >
+                      {isTtsRunning ? (
+                        <>
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          Edge TTS...
+                        </>
+                      ) : (
+                        <>
+                          <Volume2 className="w-3.5 h-3.5" />
+                          Generate Edge TTS
+                        </>
+                      )}
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={isRunningAny}
+                      onClick={() => onRenderPart(part.id)}
+                      className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-45 text-xs font-semibold text-white flex items-center gap-1.5 whitespace-nowrap"
+                    >
+                      {isRenderingThis ? (
+                        <>
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          Rendering...
+                        </>
+                      ) : (
+                        <>Render Clip</>
+                      )}
+                    </button>
+                  </div>
                 </div>
 
                 <div className="space-y-2.5">
@@ -221,6 +282,29 @@ export function TranslationSyncView({
                     />
                   </div>
                 </div>
+
+                {/* Edge TTS Audio Preview Row */}
+                {part.ttsUrl && (
+                  <div className="pt-2.5 border-t border-slate-800/80 space-y-2">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="text-violet-300 font-medium flex items-center gap-1.5">
+                        <Volume2 className="w-3.5 h-3.5" />
+                        Edge TTS Voiceover Ready
+                      </span>
+                      {part.ttsDuration !== undefined && (
+                        <span className="text-slate-400 font-mono tabular-nums">
+                          Audio {part.ttsDuration}s · Video {part.duration}s
+                        </span>
+                      )}
+                    </div>
+                    <audio
+                      key={part.ttsUrl}
+                      controls
+                      src={part.ttsUrl}
+                      className="w-full h-9"
+                    />
+                  </div>
+                )}
 
                 {part.renderedUrl && (
                   <div className="pt-3 border-t border-slate-800/80 flex flex-wrap items-center justify-between gap-3">

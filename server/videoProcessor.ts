@@ -84,6 +84,7 @@ export async function detectDialogueSplits(
         duration: Number((segEnd - cursor).toFixed(2)),
         sourceText: "",
         translatedText: "",
+        ttsUrl: null,
         renderedUrl: null,
       });
     }
@@ -98,6 +99,7 @@ export async function detectDialogueSplits(
       duration: Number((totalDur - cursor).toFixed(2)),
       sourceText: "",
       translatedText: "",
+      ttsUrl: null,
       renderedUrl: null,
     });
   }
@@ -115,6 +117,7 @@ export async function detectDialogueSplits(
           duration: Number((e - t).toFixed(2)),
           sourceText: "",
           translatedText: "",
+          ttsUrl: null,
           renderedUrl: null,
         });
       }
@@ -232,6 +235,7 @@ export async function renderDubbedClip(
   const partId = part.id;
   const clipDur = Math.max(0.5, part.end - part.start);
 
+  const ttsCached = path.join(rendersDir, `tts_part_${partId}.wav`);
   const ttsRaw = path.join(rendersDir, `tts_raw_${partId}.wav`);
   const ttsAdj = path.join(rendersDir, `tts_adj_${partId}.wav`);
   const subAss = path.join(rendersDir, `sub_${partId}.ass`);
@@ -239,16 +243,29 @@ export async function renderDubbedClip(
 
   const ttsText = (part.translatedText || part.sourceText || "").trim();
   const hasSpeech = Boolean(ttsText) && !ttsText.includes("(No speech");
+  const expectedKey = `${settings.voice}|${settings.speechSpeed}|${ttsText}`;
 
   let ttsDur = 0;
   if (hasSpeech) {
-    const res = await generateTtsAudio(
-      ttsText,
-      settings.voice,
-      ttsRaw,
-      settings.speechSpeed
-    );
-    ttsDur = res.duration;
+    if (
+      part.ttsCacheKey === expectedKey &&
+      fs.existsSync(ttsCached) &&
+      (part.ttsDuration ?? 0) > 0
+    ) {
+      fs.copyFileSync(ttsCached, ttsRaw);
+      ttsDur = part.ttsDuration!;
+    } else {
+      const res = await generateTtsAudio(
+        ttsText,
+        settings.voice,
+        ttsRaw,
+        settings.speechSpeed
+      );
+      ttsDur = res.duration;
+      fs.copyFileSync(ttsRaw, ttsCached);
+      part.ttsCacheKey = expectedKey;
+      part.ttsDuration = Number(ttsDur.toFixed(2));
+    }
   }
 
   // Bidirectional Audio + Video Auto-Sync math

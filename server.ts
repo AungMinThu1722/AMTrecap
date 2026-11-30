@@ -415,7 +415,76 @@ async function startServer() {
     res.json({ part });
   });
 
-  // Render a single clip with TTS + Audio-Video Auto-Sync + Blur + Auto-Scale Subtitle
+  // Generate Edge TTS audio for a single part (before rendering)
+  app.post("/api/tts-part/:jobId/:partId", async (req, res) => {
+    try {
+      const { jobId, partId } = req.params;
+      if (!isValidJobId(jobId)) {
+        res.status(400).json({ error: "Invalid job ID" });
+        return;
+      }
+      const job = JOBS.get(jobId);
+      const idNum = Number(partId);
+      const part = job?.parts.find((p) => p.id === idNum);
+      if (!job || !part) {
+        res.status(404).json({ error: "Part not found" });
+        return;
+      }
+
+      if (typeof req.body?.sourceText === "string") {
+        part.sourceText = req.body.sourceText;
+      }
+      if (typeof req.body?.translatedText === "string") {
+        part.translatedText = req.body.translatedText;
+      }
+
+      const textToSpeak = (part.translatedText || part.sourceText || "").trim();
+      if (!textToSpeak || textToSpeak.includes("(No speech")) {
+        res.status(400).json({ error: `Part #${idNum} has no spoken dialogue text to synthesize.` });
+        return;
+      }
+
+      const voice = String(req.body?.voice || "my-MM-ThihaNeural");
+      const speed = Math.max(0.8, Math.min(1.4, Number(req.body?.speed || 1.0)));
+
+      const rendersDir = resolveConfinedPath(job.jobDir, "renders");
+      fs.mkdirSync(rendersDir, { recursive: true });
+      const wavPath = resolveConfinedPath(rendersDir, `tts_part_${idNum}.wav`);
+
+      const { duration } = await generateTtsAudio(textToSpeak, voice, wavPath, speed);
+      part.ttsDuration = Number(duration.toFixed(2));
+      part.ttsCacheKey = `${voice}|${speed}|${textToSpeak}`;
+      part.ttsUrl = `/api/tts-audio/${jobId}/${idNum}?t=${Date.now()}`;
+
+      res.json({ part });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Edge TTS generation failed";
+      res.status(500).json({ error: msg });
+    }
+  });
+
+  // Stream generated Edge TTS WAV for a part
+  app.get("/api/tts-audio/:jobId/:partId", (req, res) => {
+    const { jobId, partId } = req.params;
+    const idNum = Number(partId);
+    if (!isValidJobId(jobId) || !Number.isInteger(idNum) || idNum <= 0) {
+      res.status(400).json({ error: "Invalid request" });
+      return;
+    }
+    const job = JOBS.get(jobId);
+    if (!job) {
+      res.status(404).json({ error: "Job not found" });
+      return;
+    }
+    const wavPath = resolveConfinedPath(job.jobDir, "renders", `tts_part_${idNum}.wav`);
+    if (!fs.existsSync(wavPath)) {
+      res.status(404).json({ error: "Edge TTS audio not generated yet" });
+      return;
+    }
+    res.sendFile(wavPath);
+  });
+
+  // Render a single clip with Edge TTS + Audio-Video Auto-Sync + Blur + Auto-Scale Subtitle
   app.post("/api/render-part/:jobId/:partId", async (req, res) => {
     try {
       const { jobId, partId } = req.params;
@@ -457,6 +526,9 @@ async function startServer() {
       );
 
       part.syncInfo = syncInfo;
+      if (part.ttsDuration && part.ttsDuration > 0 && !part.ttsUrl) {
+        part.ttsUrl = `/api/tts-audio/${jobId}/${idNum}?t=${Date.now()}`;
+      }
       part.renderedUrl = `/api/download/${jobId}/${idNum}?t=${Date.now()}`;
       res.json({ part });
     } catch (err) {

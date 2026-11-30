@@ -75,6 +75,8 @@ export interface DialoguePart {
   duration: number;
   sourceText: string;
   translatedText: string;
+  ttsUrl: string | null;
+  ttsDuration?: number;
   renderedUrl: string | null;
   syncInfo?: {
     ttsDuration: number;

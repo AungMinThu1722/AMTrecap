@@ -25,6 +25,7 @@ export default function App() {
 
   const [busyMessage, setBusyMessage] = useState<string>("");
   const [errorMessage, setErrorMessage] = useState<string>("");
+  const [ttsGeneratingId, setTtsGeneratingId] = useState<number | null>(null);
   const [renderingId, setRenderingId] = useState<number | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -218,6 +219,43 @@ export default function App() {
     );
   };
 
+  const handleGenerateTtsPart = async (partId: number) => {
+    if (!job) return;
+    const part = parts.find((p) => p.id === partId);
+    if (!part) return;
+    setErrorMessage("");
+    setTtsGeneratingId(partId);
+    try {
+      const res = await fetch(`/api/tts-part/${job.jobId}/${partId}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          voice: settings.voice,
+          speed: settings.speechSpeed,
+          sourceText: part.sourceText,
+          translatedText: part.translatedText,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Edge TTS generation failed");
+      setParts((prev) => prev.map((p) => (p.id === partId ? data.part : p)));
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error ? err.message : "Edge TTS generation failed"
+      );
+    } finally {
+      setTtsGeneratingId(null);
+    }
+  };
+
+  const handleGenerateAllTts = async () => {
+    for (const p of parts) {
+      if ((p.translatedText || p.sourceText || "").trim()) {
+        await handleGenerateTtsPart(p.id);
+      }
+    }
+  };
+
   const handleRenderPart = async (partId: number) => {
     if (!job) return;
     const part = parts.find((p) => p.id === partId);
@@ -249,6 +287,9 @@ export default function App() {
       await handleRenderPart(p.id);
     }
   };
+
+  const selectedVoiceName =
+    voices.find((v) => v.id === settings.voice)?.name || settings.voice;
 
   return (
     <div className="min-h-screen bg-[#0B0F17] text-slate-100 flex flex-col">
@@ -400,13 +441,18 @@ export default function App() {
         {activeTab === "sync" && job && (
           <TranslationSyncView
             parts={parts}
+            selectedVoiceName={selectedVoiceName}
+            speechSpeed={settings.speechSpeed}
             isBusy={Boolean(busyMessage)}
+            ttsGeneratingId={ttsGeneratingId}
             renderingId={renderingId}
             onTranscribe={handleTranscribe}
             onCopyAll={handleCopyAll}
             onPasteAll={handlePasteAll}
             onAutoTranslate={handleAutoTranslate}
             onUpdatePartText={handleUpdatePartText}
+            onGenerateTtsPart={handleGenerateTtsPart}
+            onGenerateAllTts={handleGenerateAllTts}
             onRenderPart={handleRenderPart}
             onRenderAll={handleRenderAll}
           />

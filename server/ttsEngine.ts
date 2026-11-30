@@ -3,7 +3,6 @@ import { promisify } from "util";
 import fs from "fs";
 import path from "path";
 import { MsEdgeTTS, OUTPUT_FORMAT } from "msedge-tts";
-import { synthesizeGeminiTts } from "./geminiService.ts";
 import type { VoiceOption } from "./types.ts";
 
 const execFileAsync = promisify(execFile);
@@ -26,36 +25,100 @@ export const AVAILABLE_VOICES: VoiceOption[] = [
     sampleText: "မင်္ဂလာပါရှင်၊ အခုတစ်ခါမှာတော့ စိတ်ဝင်စားစရာ အပိုင်းလေးကို တင်ဆက်ပေးပါမယ်။",
   },
   {
-    id: "gemini-Kore",
-    name: "Gemini Neural - Kore (Female)",
-    lang: "my-MM",
-    gender: "Female",
-    provider: "gemini",
-    sampleText: "မင်္ဂလာပါ၊ ဇာတ်ကွက်အသံသွင်း စမ်းသပ်မှု ဖြစ်ပါတယ်။",
-  },
-  {
-    id: "gemini-Charon",
-    name: "Gemini Neural - Charon (Male)",
-    lang: "my-MM",
-    gender: "Male",
-    provider: "gemini",
-    sampleText: "မင်္ဂလာပါ၊ ဇာတ်ကွက်အသံသွင်း စမ်းသပ်မှု ဖြစ်ပါတယ်။",
-  },
-  {
     id: "fr-FR-RemyMultilingualNeural",
-    name: "Remy (Multilingual Male)",
-    lang: "Multi",
+    name: "Remy (Multilingual)",
+    lang: "Multilingual",
     gender: "Male",
     provider: "edge",
-    sampleText: "မင်္ဂလာပါ၊ စကားပြောအသံ နမူနာ ဖြစ်ပါတယ်။",
+    sampleText: "မင်္ဂလာပါ၊ ကျွန်တော်က Remy ပါ။ စကားပြောအသံ နမူနာ ဖြစ်ပါတယ်။",
   },
   {
     id: "de-DE-FlorianMultilingualNeural",
-    name: "Florian (Multilingual Male)",
-    lang: "Multi",
+    name: "Florian (Multilingual)",
+    lang: "Multilingual",
     gender: "Male",
     provider: "edge",
-    sampleText: "မင်္ဂလာပါ၊ စကားပြောအသံ နမူနာ ဖြစ်ပါတယ်။",
+    sampleText: "မင်္ဂလာပါ၊ ကျွန်တော်က Florian ပါ။ စကားပြောအသံ နမူနာ ဖြစ်ပါတယ်။",
+  },
+  {
+    id: "it-IT-GiuseppeMultilingualNeural",
+    name: "Giuseppe (Multilingual)",
+    lang: "Multilingual",
+    gender: "Male",
+    provider: "edge",
+    sampleText: "မင်္ဂလာပါ၊ ကျွန်တော်က Giuseppe ပါ။ သဘာဝကျတဲ့ AI အသံနမူနာ ဖြစ်ပါတယ်။",
+  },
+  {
+    id: "en-US-AndrewMultilingualNeural",
+    name: "Andrew (Multilingual)",
+    lang: "Multilingual",
+    gender: "Male",
+    provider: "edge",
+    sampleText: "မင်္ဂလာပါ၊ ကျွန်တော်က Andrew ပါ။ စကားပြောအသံ နမူနာ ဖြစ်ပါတယ်။",
+  },
+  {
+    id: "en-US-BrianMultilingualNeural",
+    name: "Brian (Multilingual)",
+    lang: "Multilingual",
+    gender: "Male",
+    provider: "edge",
+    sampleText: "မင်္ဂလာပါ၊ ကျွန်တော်က Brian ပါ။ စကားပြောအသံ နမူနာ ဖြစ်ပါတယ်။",
+  },
+  {
+    id: "en-US-AvaMultilingualNeural",
+    name: "Ava (Multilingual)",
+    lang: "Multilingual",
+    gender: "Female",
+    provider: "edge",
+    sampleText: "မင်္ဂလာပါရှင်၊ ကျွန်မက Ava ပါ။ စကားပြောအသံ နမူနာ ဖြစ်ပါတယ်။",
+  },
+  {
+    id: "en-US-EmmaMultilingualNeural",
+    name: "Emma (Multilingual)",
+    lang: "Multilingual",
+    gender: "Female",
+    provider: "edge",
+    sampleText: "မင်္ဂလာပါရှင်၊ ကျွန်မက Emma ပါ။ စကားပြောအသံ နမူနာ ဖြစ်ပါတယ်။",
+  },
+  {
+    id: "fr-FR-VivienneMultilingualNeural",
+    name: "Vivienne (Multilingual)",
+    lang: "Multilingual",
+    gender: "Female",
+    provider: "edge",
+    sampleText: "မင်္ဂလာပါရှင်၊ ကျွန်မက Vivienne ပါ။ စကားပြောအသံ နမူနာ ဖြစ်ပါတယ်။",
+  },
+  {
+    id: "de-DE-SeraphinaMultilingualNeural",
+    name: "Seraphina (Multilingual)",
+    lang: "Multilingual",
+    gender: "Female",
+    provider: "edge",
+    sampleText: "မင်္ဂလာပါရှင်၊ ကျွန်မက Seraphina ပါ။ စကားပြောအသံ နမူနာ ဖြစ်ပါတယ်။",
+  },
+  {
+    id: "en-AU-WilliamMultilingualNeural",
+    name: "William (Multilingual)",
+    lang: "Multilingual",
+    gender: "Male",
+    provider: "edge",
+    sampleText: "မင်္ဂလာပါ၊ ကျွန်တော်က William ပါ။ စကားပြောအသံ နမူနာ ဖြစ်ပါတယ်။",
+  },
+  {
+    id: "ko-KR-HyunsuMultilingualNeural",
+    name: "Hyunsu (Multilingual)",
+    lang: "Multilingual",
+    gender: "Male",
+    provider: "edge",
+    sampleText: "မင်္ဂလာပါ၊ ကျွန်တော်က Hyunsu ပါ။ စကားပြောအသံ နမူနာ ဖြစ်ပါတယ်။",
+  },
+  {
+    id: "pt-BR-ThalitaMultilingualNeural",
+    name: "Thalita (Multilingual)",
+    lang: "Multilingual",
+    gender: "Female",
+    provider: "edge",
+    sampleText: "မင်္ဂလာပါရှင်၊ ကျွန်မက Thalita ပါ။ စကားပြောအသံ နမူနာ ဖြစ်ပါတယ်။",
   },
 ];
 
@@ -99,28 +162,34 @@ export async function generateTtsAudio(
   const outDir = path.dirname(outputPath);
   fs.mkdirSync(outDir, { recursive: true });
 
-  const isGeminiVoice = voiceId.startsWith("gemini-");
+  const resolvedVoice = voiceId.startsWith("gemini-")
+    ? "my-MM-ThihaNeural"
+    : voiceId;
 
-  if (!isGeminiVoice) {
+  const ratePct = Math.round((speedRate - 1) * 100);
+  const rateStr = ratePct >= 0 ? `+${ratePct}%` : `${ratePct}%`;
+
+  let lastError: unknown;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const tempDir = path.join(
+      outDir,
+      `edge_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`
+    );
+    const tts = new MsEdgeTTS({
+      connectionTimeoutMs: 12000,
+      synthesisTimeoutMs: 45000,
+    });
+
     try {
-      const tts = new MsEdgeTTS({
-        connectionTimeoutMs: 6000,
-        synthesisTimeoutMs: 8000,
-      });
+      fs.mkdirSync(tempDir, { recursive: true });
       await tts.setMetadata(
-        voiceId,
+        resolvedVoice,
         OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3
       );
-      const ratePct = Math.round((speedRate - 1) * 100);
-      const rateStr = ratePct >= 0 ? `+${ratePct}%` : `${ratePct}%`;
-
-      const tempDir = path.join(outDir, `edge_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`);
-      fs.mkdirSync(tempDir, { recursive: true });
       const { audioFilePath } = await tts.toFile(tempDir, cleanText, {
         rate: rateStr,
       });
 
-      // Convert MP3 to WAV for reliable FFmpeg mixing
       await execFileAsync("ffmpeg", [
         "-y",
         "-i",
@@ -131,39 +200,26 @@ export async function generateTtsAudio(
         "1",
         outputPath,
       ]);
-      fs.rmSync(tempDir, { recursive: true, force: true });
-      tts.close();
 
       const info = await getMediaInfo(outputPath);
       if (info.duration > 0) {
         return { duration: info.duration, engineUsed: "edge-tts" };
       }
+      throw new Error("Edge TTS generated an empty audio file.");
     } catch (err) {
-      console.warn("Edge TTS failed, falling back to Gemini TTS:", err);
+      lastError = err;
+      await new Promise((r) => setTimeout(r, 500));
+    } finally {
+      try {
+        tts.close();
+      } catch {
+        // ignore close errors
+      }
+      fs.rmSync(tempDir, { recursive: true, force: true });
     }
   }
 
-  // Gemini TTS primary (if gemini-* selected) or automatic fallback
-  const geminiVoiceName = isGeminiVoice ? voiceId.replace("gemini-", "") : "Kore";
-  const wavBuffer = await synthesizeGeminiTts(cleanText, geminiVoiceName);
-  const rawWav = outputPath + ".raw.wav";
-  fs.writeFileSync(rawWav, wavBuffer);
-
-  if (Math.abs(speedRate - 1.0) > 0.02) {
-    const safeSpeed = Math.max(0.5, Math.min(2.0, speedRate));
-    await execFileAsync("ffmpeg", [
-      "-y",
-      "-i",
-      rawWav,
-      "-filter:a",
-      `atempo=${safeSpeed.toFixed(3)}`,
-      outputPath,
-    ]);
-    fs.rmSync(rawWav, { force: true });
-  } else {
-    fs.renameSync(rawWav, outputPath);
-  }
-
-  const info = await getMediaInfo(outputPath);
-  return { duration: info.duration, engineUsed: "gemini-tts" };
+  throw lastError instanceof Error
+    ? lastError
+    : new Error("Edge TTS synthesis failed.");
 }
