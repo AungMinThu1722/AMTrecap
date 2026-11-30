@@ -35,6 +35,17 @@ export default function App() {
         if (Array.isArray(d.voices)) setVoices(d.voices);
       })
       .catch(() => {});
+
+    fetch("/api/config-status")
+      .then((r) => r.json())
+      .then((d) => {
+        if (d && d.geminiConfigured === false) {
+          setErrorMessage(
+            "GEMINI_API_KEY is not configured yet. Please add GEMINI_API_KEY in AI Studio Settings > Secrets to enable AI transcription and translation."
+          );
+        }
+      })
+      .catch(() => {});
   }, []);
 
   const updateSetting = <K extends keyof StudioSettings>(
@@ -242,19 +253,20 @@ export default function App() {
   return (
     <div className="min-h-screen bg-[#0B0F17] text-slate-100 flex flex-col">
       {/* 3-Zone Top Bar Contract */}
-      <header className="h-14 border-b border-slate-800/80 bg-[#0E131D] px-6 flex items-center justify-between gap-8 sticky top-0 z-30">
+      <header className="h-14 border-b border-slate-800/80 bg-[#0E131D] px-3 sm:px-6 flex items-center justify-between gap-3 md:gap-8 sticky top-0 z-30">
         <a
           href="/"
           onClick={(e) => {
             e.preventDefault();
             setActiveTab("studio");
           }}
-          className="text-base font-bold tracking-tight text-slate-100 whitespace-nowrap shrink-0"
+          className="text-sm sm:text-base font-bold tracking-tight text-slate-100 whitespace-nowrap shrink-0"
         >
-          KG Recap Studio
+          <span className="sm:hidden">KG Recap</span>
+          <span className="hidden sm:inline">KG Recap Studio</span>
         </a>
 
-        <nav className="flex items-center gap-6 text-sm font-medium">
+        <nav className="flex items-center gap-3 sm:gap-6 text-xs sm:text-sm font-medium overflow-x-auto">
           <button
             type="button"
             onClick={() => setActiveTab("studio")}
@@ -264,7 +276,8 @@ export default function App() {
                 : "border-transparent text-slate-400 hover:text-slate-200"
             }`}
           >
-            Studio Canvas
+            <span className="sm:hidden">Studio</span>
+            <span className="hidden sm:inline">Studio Canvas</span>
           </button>
           <button
             type="button"
@@ -276,7 +289,8 @@ export default function App() {
                 : "border-transparent text-slate-400 hover:text-slate-200"
             }`}
           >
-            Dialogue Splits
+            <span className="sm:hidden">Splits</span>
+            <span className="hidden sm:inline">Dialogue Splits</span>
           </button>
           <button
             type="button"
@@ -288,7 +302,8 @@ export default function App() {
                 : "border-transparent text-slate-400 hover:text-slate-200"
             }`}
           >
-            Script &amp; Render
+            <span className="sm:hidden">Render</span>
+            <span className="hidden sm:inline">Script &amp; Render</span>
           </button>
         </nav>
 
@@ -297,9 +312,10 @@ export default function App() {
             type="button"
             disabled={Boolean(busyMessage)}
             onClick={() => fileInputRef.current?.click()}
-            className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-xs font-semibold text-white transition-colors whitespace-nowrap shrink-0"
+            className="px-3 sm:px-4 py-1.5 sm:py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-xs font-semibold text-white transition-colors whitespace-nowrap shrink-0"
           >
-            Upload Video
+            <span className="sm:hidden">Upload</span>
+            <span className="hidden sm:inline">Upload Video</span>
           </button>
           <input
             ref={fileInputRef}

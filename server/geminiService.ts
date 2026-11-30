@@ -1,11 +1,13 @@
-import { GoogleGenAI } from "@google/genai";
+import { GoogleGenAI, ThinkingLevel } from "@google/genai";
 import fs from "fs";
 import type { DialoguePart } from "./types.ts";
 
 function getGeminiClient(): GoogleGenAI {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) {
-    throw new Error("GEMINI_API_KEY is not configured in the environment.");
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  if (!apiKey || apiKey === "MY_GEMINI_API_KEY") {
+    throw new Error(
+      "GEMINI_API_KEY is not set. Please configure GEMINI_API_KEY in AI Studio Settings > Secrets and retry."
+    );
   }
   return new GoogleGenAI({
     apiKey,
@@ -17,6 +19,38 @@ function getGeminiClient(): GoogleGenAI {
   });
 }
 
+function extractReadableError(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err);
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed?.error?.message) return String(parsed.error.message);
+    if (parsed?.message) return String(parsed.message);
+  } catch {
+    // not raw JSON
+  }
+  return raw;
+}
+
+function normalizeGeminiError(err: unknown): Error {
+  const raw = extractReadableError(err);
+  if (/API_KEY_INVALID|PERMISSION_DENIED|401|403/i.test(raw)) {
+    return new Error(
+      "Gemini API key is missing or invalid. Please check GEMINI_API_KEY in Settings > Secrets."
+    );
+  }
+  if (/RESOURCE_EXHAUSTED|429/i.test(raw)) {
+    return new Error(
+      "Gemini API rate limit reached (429). Try fewer parallel workers (1W/2W) or check your key quota in Settings > Secrets."
+    );
+  }
+  if (/503|UNAVAILABLE|high demand/i.test(raw)) {
+    return new Error(
+      "Gemini transcription model is temporarily busy (503). Please try again in a few seconds."
+    );
+  }
+  return new Error(raw);
+}
+
 function formatMmSs(sec: number): string {
   const safe = Math.max(0, Math.floor(sec));
   const m = Math.floor(safe / 60);
@@ -24,12 +58,31 @@ function formatMmSs(sec: number): string {
   return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
 }
 
+function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms);
+    promise.then(
+      (val) => {
+        clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
+let transcribeFallbackUntil = 0;
+
 export async function transcribeAudioChunk(
-  wavPath: string,
-  sourceLanguage = "zh"
+  audioPath: string,
+  sourceLanguage = "zh",
+  mimeType: "audio/mp3" | "audio/wav" = "audio/mp3"
 ): Promise<string> {
   const ai = getGeminiClient();
-  const audioBuffer = fs.readFileSync(wavPath);
+  const audioBuffer = fs.readFileSync(audioPath);
   const base64Audio = audioBuffer.toString("base64");
 
   const langMap: Record<string, string> = {
@@ -40,26 +93,60 @@ export async function transcribeAudioChunk(
     my: "Myanmar (Burmese)",
   };
   const langLabel = langMap[sourceLanguage] || "Chinese";
+  const promptText = `Transcribe ONLY the spoken dialogue in ${langLabel} from this audio clip. Return ONLY the clean spoken text with no timestamps, no speaker labels, and no commentary. If there is no speech, return exactly: (No speech detected)`;
 
-  const response = await ai.models.generateContent({
-    model: "gemini-3.5-transcribe",
-    contents: {
-      parts: [
-        {
-          inlineData: {
-            mimeType: "audio/wav",
-            data: base64Audio,
+  const now = Date.now();
+  const modelsToTry =
+    now < transcribeFallbackUntil
+      ? ["gemini-4-hydrogen", "gemini-3.1-flash-lite"]
+      : ["gemini-3.5-transcribe", "gemini-4-hydrogen", "gemini-3.1-flash-lite"];
+
+  let lastError: unknown;
+
+  for (const model of modelsToTry) {
+    try {
+      const config =
+        model === "gemini-4-hydrogen"
+          ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+          : model === "gemini-3.1-flash-lite"
+          ? { thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL } }
+          : undefined;
+
+      const response = await withTimeout(
+        ai.models.generateContent({
+          model,
+          contents: {
+            parts: [
+              {
+                inlineData: {
+                  mimeType,
+                  data: base64Audio,
+                },
+              },
+              { text: promptText },
+            ],
           },
-        },
-        {
-          text: `Transcribe ONLY the spoken dialogue in ${langLabel} from this audio clip. Return ONLY the clean spoken text with no timestamps, no speaker labels, and no commentary. If there is no speech, return exactly: (No speech detected)`,
-        },
-      ],
-    },
-  });
+          ...(config ? { config } : {}),
+        }),
+        model === "gemini-3.5-transcribe" ? 12000 : 25000,
+        model
+      );
+      const text = (response.text ?? "").trim();
+      return text || "(No speech detected)";
+    } catch (err) {
+      lastError = err;
+      const msg = err instanceof Error ? err.message : String(err);
+      console.warn(`[transcribe] ${model} error:`, msg);
+      if (/API_KEY_INVALID|PERMISSION_DENIED|401|403/i.test(msg)) {
+        throw normalizeGeminiError(err);
+      }
+      if (model === "gemini-3.5-transcribe") {
+        transcribeFallbackUntil = Date.now() + 120_000;
+      }
+    }
+  }
 
-  const text = (response.text ?? "").trim();
-  return text || "(No speech detected)";
+  throw normalizeGeminiError(lastError);
 }
 
 export function buildTranslationPrompt(parts: DialoguePart[]): string {
@@ -126,15 +213,28 @@ export async function translatePartsWithGemini(
 ): Promise<{ rawOutput: string; parsed: Record<number, string> }> {
   const ai = getGeminiClient();
   const prompt = buildTranslationPrompt(parts);
+  let lastError: unknown;
 
-  const response = await ai.models.generateContent({
-    model: "gemini-4-hydrogen",
-    contents: prompt,
-  });
+  for (const model of ["gemini-4-hydrogen", "gemini-3.1-flash-lite"]) {
+    try {
+      const response = await ai.models.generateContent({
+        model,
+        contents: prompt,
+      });
 
-  const rawOutput = (response.text ?? "").trim();
-  const parsed = parseTranslatedScript(rawOutput);
-  return { rawOutput, parsed };
+      const rawOutput = (response.text ?? "").trim();
+      const parsed = parseTranslatedScript(rawOutput);
+      return { rawOutput, parsed };
+    } catch (err) {
+      lastError = err;
+      const msg = err instanceof Error ? err.message : String(err);
+      if (/API_KEY_INVALID|PERMISSION_DENIED|401|403/i.test(msg)) {
+        throw normalizeGeminiError(err);
+      }
+    }
+  }
+
+  throw normalizeGeminiError(lastError);
 }
 
 export async function synthesizeGeminiTts(
@@ -142,35 +242,39 @@ export async function synthesizeGeminiTts(
   voiceName = "Kore"
 ): Promise<Buffer> {
   const ai = getGeminiClient();
-  const response = await ai.models.generateContent({
-    model: "gemini-3.8-flash-lite-tts",
-    contents: [
-      {
-        role: "user",
-        parts: [
-          {
-            text,
-            speechMetadata: {
-              style: "Natural expressive dramatic character dialogue in Myanmar",
+  try {
+    const response = await ai.models.generateContent({
+      model: "gemini-3.8-flash-lite-tts",
+      contents: [
+        {
+          role: "user",
+          parts: [
+            {
+              text,
+              speechMetadata: {
+                style: "Natural expressive dramatic character dialogue in Myanmar",
+              },
             },
+          ],
+        },
+      ],
+      config: {
+        responseModalities: ["AUDIO"],
+        speechConfig: {
+          voiceConfig: {
+            prebuiltVoiceConfig: { voiceName },
           },
-        ],
-      },
-    ],
-    config: {
-      responseModalities: ["AUDIO"],
-      speechConfig: {
-        voiceConfig: {
-          prebuiltVoiceConfig: { voiceName },
         },
       },
-    },
-  });
+    });
 
-  const base64Audio =
-    response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
-  if (!base64Audio) {
-    throw new Error("Gemini TTS did not return audio data.");
+    const base64Audio =
+      response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
+    if (!base64Audio) {
+      throw new Error("Gemini TTS did not return audio data.");
+    }
+    return Buffer.from(base64Audio, "base64");
+  } catch (err) {
+    throw normalizeGeminiError(err);
   }
-  return Buffer.from(base64Audio, "base64");
 }

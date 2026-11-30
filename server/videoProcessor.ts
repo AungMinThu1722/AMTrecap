@@ -136,43 +136,82 @@ export async function transcribePartsParallel(
   const maxWorkers = Math.max(1, Math.min(4, workers));
   const results: Record<number, string> = {};
   const queue = [...parts];
+  const failedParts: DialoguePart[] = [];
+  let fatalAuthError: Error | null = null;
+  let lastTransientError: Error | null = null;
+  let successCount = 0;
+
+  async function processSinglePart(part: DialoguePart): Promise<void> {
+    const mp3Path = path.join(workDir, `chunk_${part.id}.mp3`);
+    const dur = Math.max(0.4, part.end - part.start);
+    try {
+      await execFileAsync("ffmpeg", [
+        "-y",
+        "-ss",
+        String(part.start),
+        "-t",
+        String(dur),
+        "-i",
+        videoPath,
+        "-vn",
+        "-acodec",
+        "libmp3lame",
+        "-ar",
+        "16000",
+        "-ac",
+        "1",
+        "-b:a",
+        "64k",
+        mp3Path,
+      ]);
+      const text = await transcribeAudioChunk(mp3Path, language, "audio/mp3");
+      results[part.id] = text;
+      successCount++;
+    } finally {
+      fs.rmSync(mp3Path, { force: true });
+    }
+  }
 
   async function workerLoop() {
-    while (queue.length > 0) {
+    while (queue.length > 0 && !fatalAuthError) {
       const part = queue.shift();
       if (!part) break;
-      const wavPath = path.join(workDir, `chunk_${part.id}.wav`);
-      const dur = Math.max(0.4, part.end - part.start);
       try {
-        await execFileAsync("ffmpeg", [
-          "-y",
-          "-ss",
-          String(part.start),
-          "-t",
-          String(dur),
-          "-i",
-          videoPath,
-          "-vn",
-          "-acodec",
-          "pcm_s16le",
-          "-ar",
-          "16000",
-          "-ac",
-          "1",
-          wavPath,
-        ]);
-        const text = await transcribeAudioChunk(wavPath, language);
-        results[part.id] = text;
+        await processSinglePart(part);
       } catch (err) {
-        console.error(`Failed transcribing part ${part.id}:`, err);
-        results[part.id] = "(Transcription failed)";
-      } finally {
-        fs.rmSync(wavPath, { force: true });
+        const errorObj = err instanceof Error ? err : new Error(String(err));
+        console.warn(`Failed transcribing part ${part.id}:`, errorObj.message);
+        if (/GEMINI_API_KEY|API key|Settings > Secrets/i.test(errorObj.message)) {
+          fatalAuthError = errorObj;
+        } else {
+          lastTransientError = errorObj;
+          failedParts.push(part);
+        }
       }
     }
   }
 
   await Promise.all(Array.from({ length: maxWorkers }, () => workerLoop()));
+
+  if (fatalAuthError) {
+    throw fatalAuthError;
+  }
+
+  // Sequential retry pass for any parts that hit transient 503/rate-limit errors
+  for (const part of failedParts) {
+    try {
+      await new Promise((r) => setTimeout(r, 800));
+      await processSinglePart(part);
+    } catch (err) {
+      lastTransientError = err instanceof Error ? err : new Error(String(err));
+      results[part.id] = "";
+    }
+  }
+
+  if (lastTransientError && successCount === 0) {
+    throw lastTransientError;
+  }
+
   return results;
 }
 

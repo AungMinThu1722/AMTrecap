@@ -54,6 +54,13 @@ async function startServer() {
   const app = express();
   app.use(express.json({ limit: "10mb" }));
 
+  // Safe configuration check (never exposes secrets)
+  app.get("/api/config-status", (_req, res) => {
+    const key = process.env.GEMINI_API_KEY?.trim();
+    const geminiConfigured = Boolean(key && key !== "MY_GEMINI_API_KEY");
+    res.json({ geminiConfigured });
+  });
+
   // Voices list
   app.get("/api/voices", (_req, res) => {
     res.json({ voices: AVAILABLE_VOICES });
