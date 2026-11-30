@@ -70,6 +70,87 @@ function wrapMyanmarText(text: string, maxUnitsPerLine: number): string[] {
   return lines.length > 0 ? lines : [clean];
 }
 
+function splitByMaxGraphemes(text: string, maxUnits: number): string[] {
+  const clean = text.replace(/\s+/g, " ").trim();
+  if (!clean) return [];
+  const graphemes = splitGraphemes(clean);
+  if (graphemes.length <= maxUnits) {
+    return [clean];
+  }
+
+  const parts: string[] = [];
+  let current = "";
+  let units = 0;
+
+  for (let i = 0; i < graphemes.length; i++) {
+    const g = graphemes[i];
+    const u = g === " " ? 0.6 : 1.0;
+    if (units + u > maxUnits && current.length > 0) {
+      const lastSpace = current.lastIndexOf(" ");
+      if (lastSpace > current.length * 0.4) {
+        parts.push(current.slice(0, lastSpace).trim());
+        current = current.slice(lastSpace + 1) + g;
+        units = splitGraphemes(current).length;
+      } else {
+        parts.push(current.trim());
+        current = g === " " ? "" : g;
+        units = g === " " ? 0 : u;
+      }
+    } else {
+      current += g;
+      units += u;
+    }
+  }
+  if (current.trim()) {
+    parts.push(current.trim());
+  }
+  return parts;
+}
+
+export function splitMyanmarSubtitleCues(text: string, maxCueGraphemes = 52): string[] {
+  const normalized = text.replace(/\r\n/g, "\n").trim();
+  if (!normalized) return [""];
+
+  // Split at natural sentence / clause punctuation while retaining punctuation
+  const rawChunks: string[] = [];
+  for (const line of normalized.split("\n")) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const segments = trimmed
+      .split(/(?<=[။၊!?.;])\s*|\s+(?=[—-])/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    rawChunks.push(...segments);
+  }
+
+  // Subdivide any oversized phrase into balanced ~2-line cinema cues
+  const bounded: string[] = [];
+  for (const chunk of rawChunks) {
+    if (splitGraphemes(chunk).length > maxCueGraphemes) {
+      bounded.push(...splitByMaxGraphemes(chunk, maxCueGraphemes));
+    } else {
+      bounded.push(chunk);
+    }
+  }
+
+  // Merge tiny trailing fragments into adjacent cues when still concise
+  const cues: string[] = [];
+  for (const item of bounded) {
+    const itemLen = splitGraphemes(item).length;
+    if (cues.length > 0) {
+      const prev = cues[cues.length - 1];
+      const prevLen = splitGraphemes(prev).length;
+      if ((itemLen <= 14 || prevLen <= 14) && prevLen + 1 + itemLen <= maxCueGraphemes) {
+        cues[cues.length - 1] = `${prev} ${item}`.trim();
+        continue;
+      }
+    }
+    cues.push(item);
+  }
+
+  return cues.length > 0 ? cues : [normalized];
+}
+
 export function calculateAutoFontAndWrap(
   text: string,
   boxWidth: number,
@@ -80,28 +161,28 @@ export function calculateAutoFontAndWrap(
   const graphemeCount = splitGraphemes(cleanText).length;
   const baseScale = videoWidth / 1080;
 
-  let fontSize = Math.round(50 * baseScale);
-  if (graphemeCount > 110) {
-    fontSize = Math.round(28 * baseScale);
-  } else if (graphemeCount > 65) {
-    fontSize = Math.round(34 * baseScale);
-  } else if (graphemeCount > 30) {
+  let fontSize = Math.round(48 * baseScale);
+  if (graphemeCount > 90) {
+    fontSize = Math.round(32 * baseScale);
+  } else if (graphemeCount > 52) {
+    fontSize = Math.round(36 * baseScale);
+  } else if (graphemeCount > 26) {
     fontSize = Math.round(42 * baseScale);
   }
 
-  fontSize = Math.max(22, Math.min(fontSize, 64));
+  fontSize = Math.max(24, Math.min(fontSize, 58));
 
-  // Iteratively shrink if wrapped lines exceed blur box height
+  // Iteratively shrink if wrapped lines exceed 2 lines or blur box height
   let lines: string[] = [];
   for (let attempt = 0; attempt < 6; attempt++) {
     const avgClusterWidth = fontSize * 0.62;
-    const maxUnitsPerLine = Math.max(10, Math.floor((boxWidth * 0.88) / avgClusterWidth));
+    const maxUnitsPerLine = Math.max(12, Math.floor((boxWidth * 0.88) / avgClusterWidth));
     lines = wrapMyanmarText(cleanText, maxUnitsPerLine);
     const estimatedHeight = lines.length * fontSize * 1.35;
-    if (estimatedHeight <= boxHeight * 0.9 || fontSize <= 20) {
+    if (lines.length <= 2 && estimatedHeight <= boxHeight * 0.9 || fontSize <= 22) {
       break;
     }
-    fontSize = Math.max(20, Math.floor(fontSize * 0.88));
+    fontSize = Math.max(22, Math.floor(fontSize * 0.88));
   }
 
   return {
@@ -136,18 +217,44 @@ export function createAssSubtitle(opts: AssSubtitleOptions): void {
   const centerX = Math.round(opts.videoWidth * ((opts.blurX + opts.blurW / 2) / 100));
   const centerY = Math.round(opts.videoHeight * (targetY / 100));
 
-  const { fontSize, assText } = calculateAutoFontAndWrap(
-    opts.text,
-    boxW,
-    boxH,
-    opts.videoWidth
+  const cues = splitMyanmarSubtitleCues(opts.text, 52);
+  const measured = cues.map((cue) =>
+    calculateAutoFontAndWrap(cue, boxW, boxH, opts.videoWidth)
   );
+  // Keep font size consistent across cues in the same clip
+  const unifiedFontSize = Math.max(
+    24,
+    Math.min(...measured.map((m) => m.fontSize))
+  );
+
+  // Re-wrap using unifiedFontSize so line breaks stay crisp and centered
+  const baseClusterWidth = unifiedFontSize * 0.62;
+  const unifiedMaxUnits = Math.max(12, Math.floor((boxW * 0.88) / baseClusterWidth));
+  const wrappedCues = cues.map((cue) =>
+    wrapMyanmarText(cue, unifiedMaxUnits).join("\\N")
+  );
+
+  // Allocate display time across cues proportional to spoken character weight
+  const totalDur = Math.max(0.5, opts.duration);
+  const weights = cues.map((c) => Math.max(6, splitGraphemes(c).length));
+  const totalWeight = weights.reduce((a, b) => a + b, 0);
 
   const primaryCol = hexToAssColor(opts.textColor, 0);
   const outlineCol = hexToAssColor(opts.strokeColor, 0);
   const bgAlpha = Math.round((1 - Math.max(0, Math.min(100, opts.boxOpacity)) / 100) * 255);
   const backCol = hexToAssColor("#000000", bgAlpha);
   const borderStyle = opts.boxOpacity > 0 ? 3 : 1;
+
+  const dialogueLines: string[] = [];
+  let cursor = 0;
+  for (let i = 0; i < cues.length; i++) {
+    const share = (weights[i] / totalWeight) * totalDur;
+    const endTime = i === cues.length - 1 ? totalDur : Math.min(totalDur, cursor + share);
+    dialogueLines.push(
+      `Dialogue: 0,${formatAssTime(cursor)},${formatAssTime(endTime)},Default,,0,0,0,,{\\pos(${centerX},${centerY})}${wrappedCues[i]}`
+    );
+    cursor = endTime;
+  }
 
   const content = `[Script Info]
 ScriptType: v4.00+
@@ -158,12 +265,12 @@ ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Default,${opts.fontName},${fontSize},${primaryCol},&H000000FF,${outlineCol},{backColPlaceholder},1,0,0,0,100,100,0,0,${borderStyle},${opts.strokeWidth.toFixed(1)},1,5,10,10,10,1
+Style: Default,${opts.fontName},${unifiedFontSize},${primaryCol},&H000000FF,${outlineCol},${backCol},1,0,0,0,100,100,0,0,${borderStyle},${opts.strokeWidth.toFixed(1)},1,5,10,10,10,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
-Dialogue: 0,${formatAssTime(0)},${formatAssTime(opts.duration)},Default,,0,0,0,,{\\pos(${centerX},${centerY})}${assText}
-`.replace("{backColPlaceholder}", backCol);
+${dialogueLines.join("\n")}
+`;
 
   fs.writeFileSync(opts.outputPath, content, "utf-8");
 }

@@ -20,6 +20,7 @@ import {
 import {
   detectDialogueSplits,
   generateSampleChineseVideo,
+  mergeRenderedClips,
   renderDubbedClip,
   transcribePartsParallel,
 } from "./server/videoProcessor.ts";
@@ -268,13 +269,14 @@ async function startServer() {
         return;
       }
 
-      const minSilence = Math.max(0.8, Math.min(8.0, Number(req.body?.minSilence ?? 3.0)));
-      const breathing = Math.max(0.2, Math.min(2.5, Number(req.body?.breathing ?? 1.0)));
+      const minSilence = Math.max(0.2, Math.min(5.0, Number(req.body?.minSilence ?? req.body?.minSilenceDuration ?? 0.5)));
+      const maxDuration = Math.max(4.0, Math.min(20.0, Number(req.body?.maxDuration ?? 8.0)));
+      const breathing = Math.max(0.1, Math.min(1.5, Number(req.body?.breathing ?? 0.25)));
 
       const parts = await detectDialogueSplits(
         job.videoPath,
         minSilence,
-        "-35dB",
+        maxDuration,
         breathing
       );
       job.parts = parts;
@@ -358,10 +360,23 @@ async function startServer() {
 
     for (const part of job.parts) {
       if (parsed[part.id]) {
-        part.translatedText = parsed[part.id];
+        if (part.translatedText !== parsed[part.id]) {
+          part.translatedText = parsed[part.id];
+          part.ttsUrl = null;
+          part.ttsDuration = undefined;
+          part.ttsCacheKey = undefined;
+        }
         matchedCount++;
       }
     }
+
+    if (matchedCount === 0) {
+      res.status(400).json({
+        error: "Could not find any [Part 1], [Part 2]... headers in the pasted text.",
+      });
+      return;
+    }
+
     res.json({ parts: job.parts, matchedCount });
   });
 
@@ -563,6 +578,76 @@ async function startServer() {
 
     if (req.query.download === "1") {
       res.download(filePath, `kg_recap_part_${idNum}.mp4`);
+    } else {
+      res.sendFile(filePath);
+    }
+  });
+
+  // Manually merge all rendered clips into a single full MP4
+  app.post("/api/merge-all/:jobId", async (req, res) => {
+    try {
+      const { jobId } = req.params;
+      if (!isValidJobId(jobId)) {
+        res.status(400).json({ error: "Invalid job ID" });
+        return;
+      }
+      const job = JOBS.get(jobId);
+      if (!job || job.parts.length === 0) {
+        res.status(404).json({ error: "No dialogue parts found" });
+        return;
+      }
+
+      const rendersDir = resolveConfinedPath(job.jobDir, "renders");
+      const sortedParts = [...job.parts].sort((a, b) => a.id - b.id);
+      const clipPaths: string[] = [];
+
+      for (const p of sortedParts) {
+        const clipPath = resolveConfinedPath(rendersDir, `rendered_part_${p.id}.mp4`);
+        if (fs.existsSync(clipPath)) {
+          clipPaths.push(clipPath);
+        }
+      }
+
+      if (clipPaths.length === 0) {
+        res.status(400).json({
+          error: "No rendered clips available yet. Render your clips first before merging.",
+        });
+        return;
+      }
+
+      const { duration, clipCount } = await mergeRenderedClips(clipPaths, rendersDir);
+      const mergedUrl = `/api/download-merged/${jobId}?t=${Date.now()}`;
+      job.mergedUrl = mergedUrl;
+      job.mergedDuration = duration;
+
+      res.json({ mergedUrl, duration, clipCount });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to merge clips";
+      res.status(500).json({ error: msg });
+    }
+  });
+
+  // Stream or download merged full MP4
+  app.get("/api/download-merged/:jobId", (req, res) => {
+    const { jobId } = req.params;
+    if (!isValidJobId(jobId)) {
+      res.status(400).json({ error: "Invalid request" });
+      return;
+    }
+    const job = JOBS.get(jobId);
+    if (!job) {
+      res.status(404).json({ error: "Job not found" });
+      return;
+    }
+
+    const filePath = resolveConfinedPath(job.jobDir, "renders", "merged_full.mp4");
+    if (!fs.existsSync(filePath)) {
+      res.status(404).json({ error: "Merged video not found" });
+      return;
+    }
+
+    if (req.query.download === "1") {
+      res.download(filePath, "kg_recap_merged_full.mp4");
     } else {
       res.sendFile(filePath);
     }

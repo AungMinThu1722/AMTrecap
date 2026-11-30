@@ -6,7 +6,7 @@ interface DialogueSplitsViewProps {
   job: VideoJobInfo;
   parts: DialoguePart[];
   isBusy: boolean;
-  onRerunSplit: (minSilence: number, breathing: number) => void;
+  onRerunSplit: (minSilence: number, maxDuration: number, breathing: number) => void;
   onProceedNext: () => void;
 }
 
@@ -23,8 +23,9 @@ export function DialogueSplitsView({
   onRerunSplit,
   onProceedNext,
 }: DialogueSplitsViewProps) {
-  const [minSilence, setMinSilence] = useState(3.0);
-  const [breathing, setBreathing] = useState(1.0);
+  const [minSilence, setMinSilence] = useState(0.5);
+  const [maxDuration, setMaxDuration] = useState(8);
+  const breathing = 0.25;
   const [playingId, setPlayingId] = useState<number | null>(null);
 
   return (
@@ -36,29 +37,44 @@ export function DialogueSplitsView({
             Auto-Detected Dialogue Splits
           </h2>
           <p className="text-xs text-slate-400 mt-0.5 tabular-nums">
-            {parts.length} dialogue turns extracted · Silences &gt; {minSilence.toFixed(1)}s trimmed with {breathing.toFixed(1)}s breathing room
+            {parts.length} dialogue cues extracted · Speech pauses &gt; {minSilence.toFixed(1)}s · Max {maxDuration}s per cue
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2.5">
           <div className="flex items-center gap-2 text-xs text-slate-300 bg-[#0B0F17] border border-slate-800 rounded-lg px-3 py-1.5">
-            <span>Silence &gt;</span>
+            <span>Pause &gt;</span>
             <select
               value={minSilence}
               onChange={(e) => setMinSilence(Number(e.target.value))}
               className="bg-transparent text-slate-100 font-mono outline-none"
             >
-              <option value={1.5} className="bg-slate-900">1.5s</option>
+              <option value={0.3} className="bg-slate-900">0.3s</option>
+              <option value={0.5} className="bg-slate-900">0.5s</option>
+              <option value={0.8} className="bg-slate-900">0.8s</option>
+              <option value={1.2} className="bg-slate-900">1.2s</option>
               <option value={2.0} className="bg-slate-900">2.0s</option>
-              <option value={3.0} className="bg-slate-900">3.0s</option>
-              <option value={4.0} className="bg-slate-900">4.0s</option>
+            </select>
+          </div>
+
+          <div className="flex items-center gap-2 text-xs text-slate-300 bg-[#0B0F17] border border-slate-800 rounded-lg px-3 py-1.5">
+            <span>Max Cue</span>
+            <select
+              value={maxDuration}
+              onChange={(e) => setMaxDuration(Number(e.target.value))}
+              className="bg-transparent text-slate-100 font-mono outline-none"
+            >
+              <option value={6} className="bg-slate-900">6s</option>
+              <option value={8} className="bg-slate-900">8s</option>
+              <option value={10} className="bg-slate-900">10s</option>
+              <option value={15} className="bg-slate-900">15s</option>
             </select>
           </div>
 
           <button
             type="button"
             disabled={isBusy}
-            onClick={() => onRerunSplit(minSilence, breathing)}
+            onClick={() => onRerunSplit(minSilence, maxDuration, breathing)}
             className="px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-200 flex items-center gap-1.5 whitespace-nowrap"
           >
             {isBusy ? (
@@ -87,7 +103,7 @@ export function DialogueSplitsView({
           <p className="text-sm text-slate-300">No dialogue splits detected yet.</p>
           <button
             type="button"
-            onClick={() => onRerunSplit(minSilence, breathing)}
+            onClick={() => onRerunSplit(minSilence, maxDuration, breathing)}
             className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white"
           >
             Detect Dialogue Splits

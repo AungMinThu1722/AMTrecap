@@ -27,6 +27,12 @@ export default function App() {
   const [errorMessage, setErrorMessage] = useState<string>("");
   const [ttsGeneratingId, setTtsGeneratingId] = useState<number | null>(null);
   const [renderingId, setRenderingId] = useState<number | null>(null);
+  const [isMerging, setIsMerging] = useState(false);
+  const [mergedVideo, setMergedVideo] = useState<{
+    url: string;
+    duration: number;
+    clipCount: number;
+  } | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -67,6 +73,7 @@ export default function App() {
       if (!res.ok) throw new Error(data.error || "Upload failed");
       setJob(data);
       setParts([]);
+      setMergedVideo(null);
       setLogoUrl(null);
       setBgmFilename(null);
       setActiveTab("studio");
@@ -86,6 +93,7 @@ export default function App() {
       if (!res.ok) throw new Error(data.error || "Failed to create sample clip");
       setJob(data);
       setParts([]);
+      setMergedVideo(null);
       setLogoUrl(null);
       setBgmFilename(null);
       setActiveTab("studio");
@@ -121,19 +129,20 @@ export default function App() {
     }
   };
 
-  const handleSplit = async (minSilence = 3.0, breathing = 1.0) => {
+  const handleSplit = async (minSilence = 0.5, maxDuration = 8.0, breathing = 0.25) => {
     if (!job) return;
     setErrorMessage("");
-    setBusyMessage("Analyzing audio waveform & splitting dialogue turns...");
+    setBusyMessage("Analyzing speech audio & splitting dialogue cues...");
     try {
       const res = await fetch(`/api/split/${job.jobId}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ minSilence, breathing }),
+        body: JSON.stringify({ minSilence, maxDuration, breathing }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Split failed");
       setParts(data.parts || []);
+      setMergedVideo(null);
       setActiveTab("splits");
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : "Split failed");
@@ -275,6 +284,7 @@ export default function App() {
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Clip render failed");
       setParts((prev) => prev.map((p) => (p.id === partId ? data.part : p)));
+      setMergedVideo(null);
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : "Render failed");
     } finally {
@@ -285,6 +295,30 @@ export default function App() {
   const handleRenderAll = async () => {
     for (const p of parts) {
       await handleRenderPart(p.id);
+    }
+  };
+
+  const handleMergeAll = async () => {
+    if (!job) return;
+    setErrorMessage("");
+    setIsMerging(true);
+    setBusyMessage("Merging rendered clips into full video...");
+    try {
+      const res = await fetch(`/api/merge-all/${job.jobId}`, {
+        method: "POST",
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Failed to merge clips");
+      setMergedVideo({
+        url: data.mergedUrl,
+        duration: data.duration,
+        clipCount: data.clipCount,
+      });
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : "Merge failed");
+    } finally {
+      setIsMerging(false);
+      setBusyMessage("");
     }
   };
 
@@ -422,7 +456,7 @@ export default function App() {
                 onUploadLogo={(f) => handleUploadAsset("logo", f)}
                 onUploadBgm={(f) => handleUploadAsset("bgm", f)}
                 bgmFilename={bgmFilename}
-                onProceedSplit={() => handleSplit(3.0, 1.0)}
+                onProceedSplit={() => handleSplit(0.5, 8.0, 0.25)}
               />
             </div>
           </div>
@@ -446,6 +480,8 @@ export default function App() {
             isBusy={Boolean(busyMessage)}
             ttsGeneratingId={ttsGeneratingId}
             renderingId={renderingId}
+            isMerging={isMerging}
+            mergedVideo={mergedVideo}
             onTranscribe={handleTranscribe}
             onCopyAll={handleCopyAll}
             onPasteAll={handlePasteAll}
@@ -455,6 +491,7 @@ export default function App() {
             onGenerateAllTts={handleGenerateAllTts}
             onRenderPart={handleRenderPart}
             onRenderAll={handleRenderAll}
+            onMergeAll={handleMergeAll}
           />
         )}
       </main>

@@ -190,21 +190,61 @@ CRITICAL DUBBING & DIALOGUE RULES:
 }
 
 export function parseTranslatedScript(rawText: string): Record<number, string> {
-  const blocks = rawText.split("----------------------------------------");
   const parsed: Record<number, string> = {};
+  const buffers = new Map<number, string[]>();
+  let currentPartId: number | null = null;
 
-  for (const rawBlock of blocks) {
-    const block = rawBlock.trim();
-    if (!block) continue;
-    const match = block.match(/\[Part\s+(\d+)\s*•[^\]]+\]\s*([\s\S]*)/i);
-    if (match) {
-      const partId = Number(match[1]);
-      const translatedLine = match[2].trim();
-      if (Number.isInteger(partId) && translatedLine) {
-        parsed[partId] = translatedLine;
+  const bracketHeaderRe =
+    /^\s*(?:#{1,6}\s*)?(?:\*{1,2}|`+)?\[\s*Part\s*#?\s*(\d+)(?:\s*[•|\-–—:]\s*[^\]]*)?\](?:\*{1,2}|`+)?\s*:?\s*(.*)$/i;
+  const plainHeaderRe =
+    /^\s*(?:#{1,6}\s*)?(?:\*{1,2}|`+)?Part\s*#?\s*(\d+)(?:\s*[•|\-–—]\s*\d{1,2}:\d{2}(?:\s*[-–—]\s*\d{1,2}:\d{2})?)?(?:\*{1,2}|`+)?\s*:?\s*$/i;
+  const separatorLineRe = /^\s*[-=_*─━]{3,}\s*$/;
+
+  for (const rawLine of rawText.split(/\r?\n/)) {
+    const bracketMatch = rawLine.match(bracketHeaderRe);
+    if (bracketMatch) {
+      const partId = Number(bracketMatch[1]);
+      if (Number.isInteger(partId) && partId > 0) {
+        currentPartId = partId;
+        if (!buffers.has(partId)) {
+          buffers.set(partId, []);
+        }
+        const inlineText = (bracketMatch[2] || "").trim();
+        if (inlineText) {
+          buffers.get(partId)!.push(inlineText);
+        }
+        continue;
       }
     }
+
+    const plainMatch = rawLine.match(plainHeaderRe);
+    if (plainMatch) {
+      const partId = Number(plainMatch[1]);
+      if (Number.isInteger(partId) && partId > 0) {
+        currentPartId = partId;
+        if (!buffers.has(partId)) {
+          buffers.set(partId, []);
+        }
+        continue;
+      }
+    }
+
+    if (separatorLineRe.test(rawLine)) {
+      continue;
+    }
+
+    if (currentPartId !== null) {
+      buffers.get(currentPartId)!.push(rawLine);
+    }
   }
+
+  for (const [partId, lines] of buffers.entries()) {
+    const text = lines.join("\n").trim();
+    if (text) {
+      parsed[partId] = text;
+    }
+  }
+
   return parsed;
 }
 

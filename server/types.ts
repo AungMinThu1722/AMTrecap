@@ -64,6 +64,8 @@ export interface VideoJob {
   logoPath?: string;
   bgmPath?: string;
   parts: DialoguePart[];
+  mergedUrl?: string | null;
+  mergedDuration?: number;
 }
 
 export interface VoiceOption {

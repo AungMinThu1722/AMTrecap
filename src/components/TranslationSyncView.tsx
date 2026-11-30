@@ -1,9 +1,15 @@
 import React, { useState } from "react";
 import {
   Play, Copy, ClipboardPaste, Sparkles, Download, CheckCircle2,
-  Loader2, Check, Film, Volume2
+  Loader2, Check, Film, Volume2, Layers
 } from "lucide-react";
 import type { DialoguePart } from "../types/studio";
+
+interface MergedVideoInfo {
+  url: string;
+  duration: number;
+  clipCount: number;
+}
 
 interface TranslationSyncViewProps {
   parts: DialoguePart[];
@@ -12,6 +18,8 @@ interface TranslationSyncViewProps {
   isBusy: boolean;
   ttsGeneratingId: number | null;
   renderingId: number | null;
+  isMerging: boolean;
+  mergedVideo: MergedVideoInfo | null;
   onTranscribe: (language: string, workers: number) => void;
   onCopyAll: () => Promise<void>;
   onPasteAll: (rawText: string) => Promise<void>;
@@ -21,6 +29,7 @@ interface TranslationSyncViewProps {
   onGenerateAllTts: () => Promise<void>;
   onRenderPart: (partId: number) => Promise<void>;
   onRenderAll: () => Promise<void>;
+  onMergeAll: () => Promise<void>;
 }
 
 function formatMmSs(sec: number): string {
@@ -36,6 +45,8 @@ export function TranslationSyncView({
   isBusy,
   ttsGeneratingId,
   renderingId,
+  isMerging,
+  mergedVideo,
   onTranscribe,
   onCopyAll,
   onPasteAll,
@@ -45,6 +56,7 @@ export function TranslationSyncView({
   onGenerateAllTts,
   onRenderPart,
   onRenderAll,
+  onMergeAll,
 }: TranslationSyncViewProps) {
   const [sourceLang, setSourceLang] = useState("zh");
   const [workers, setWorkers] = useState(3);
@@ -66,7 +78,8 @@ export function TranslationSyncView({
     setPastedRaw("");
   };
 
-  const isRunningAny = isBusy || ttsGeneratingId !== null || renderingId !== null;
+  const renderedCount = parts.filter((p) => Boolean(p.renderedUrl)).length;
+  const isRunningAny = isBusy || ttsGeneratingId !== null || renderingId !== null || isMerging;
 
   return (
     <div className="space-y-6">
@@ -183,9 +196,62 @@ export function TranslationSyncView({
               <Film className="w-3.5 h-3.5" />
               Render All Clips
             </button>
+
+            <button
+              type="button"
+              disabled={isRunningAny || renderedCount === 0}
+              onClick={onMergeAll}
+              className="px-4 py-2 rounded-lg bg-amber-600 hover:bg-amber-500 disabled:opacity-40 text-xs font-semibold text-white flex items-center gap-1.5 whitespace-nowrap"
+            >
+              {isMerging ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Layers className="w-3.5 h-3.5" />
+              )}
+              {isMerging
+                ? "Merging Clips..."
+                : `Merge All Clips${renderedCount > 0 ? ` (${renderedCount})` : ""}`}
+            </button>
           </div>
         </div>
       </div>
+
+      {/* Merged Full Video Ready Bar */}
+      {mergedVideo && (
+        <div className="bg-emerald-950/35 border border-emerald-500/35 rounded-xl p-4 flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <div className="w-9 h-9 rounded-lg bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center shrink-0">
+              <CheckCircle2 className="w-5 h-5 text-emerald-400" />
+            </div>
+            <div>
+              <div className="text-sm font-semibold text-slate-100">
+                Merged Full Video Ready
+              </div>
+              <div className="text-xs text-slate-400 font-mono tabular-nums mt-0.5">
+                {mergedVideo.clipCount} clips merged · Total Duration {mergedVideo.duration}s
+              </div>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => setPreviewVideoUrl(mergedVideo.url)}
+              className="px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-100 flex items-center gap-1.5 whitespace-nowrap"
+            >
+              <Play className="w-3.5 h-3.5" />
+              Preview Merged Video
+            </button>
+            <a
+              href={`${mergedVideo.url}&download=1`}
+              className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white flex items-center gap-1.5 whitespace-nowrap"
+            >
+              <Download className="w-3.5 h-3.5" />
+              Download Full MP4
+            </a>
+          </div>
+        </div>
+      )}
 
       {/* Dialogue Parts Grid */}
       {parts.length === 0 ? (

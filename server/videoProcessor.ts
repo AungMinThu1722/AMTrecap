@@ -22,17 +22,57 @@ function ensureEven(n: number): number {
   return r % 2 === 0 ? r : r + 1;
 }
 
-export async function detectDialogueSplits(
+async function runVocalSilenceDetect(
   videoPath: string,
-  minSilence = 3.0,
-  noiseDb = "-35dB",
-  breathing = 1.0
-): Promise<DialoguePart[]> {
-  const { duration: totalDur } = await getMediaInfo(videoPath);
-  if (totalDur <= 0) {
-    return [];
+  noiseDb: number,
+  minSilence: number,
+  ss?: number,
+  dur?: number
+): Promise<Array<[number, number]>> {
+  const args: string[] = [];
+  if (ss !== undefined && dur !== undefined) {
+    args.push("-ss", String(ss), "-t", String(dur));
+  }
+  args.push(
+    "-i",
+    videoPath,
+    "-af",
+    `highpass=f=300,lowpass=f=3200,silencedetect=noise=${noiseDb}dB:d=${minSilence}`,
+    "-f",
+    "null",
+    "-"
+  );
+
+  let stderr = "";
+  try {
+    const res = await execFileAsync("ffmpeg", args, { maxBuffer: 10 * 1024 * 1024 });
+    stderr = res.stderr;
+  } catch (err: unknown) {
+    const e = err as { stderr?: string };
+    stderr = e?.stderr || "";
   }
 
+  const silences: Array<[number, number]> = [];
+  let currentStart: number | null = null;
+  const offset = ss ?? 0;
+
+  for (const line of stderr.split(/\r?\n/)) {
+    const mStart = line.match(/silence_start:\s*([0-9.]+)/);
+    const mEnd = line.match(/silence_end:\s*([0-9.]+)/);
+    if (mStart) {
+      currentStart = offset + Number(mStart[1]);
+    } else if (mEnd && currentStart !== null) {
+      silences.push([currentStart, offset + Number(mEnd[1])]);
+      currentStart = null;
+    }
+  }
+  if (currentStart !== null && dur !== undefined) {
+    silences.push([currentStart, offset + dur]);
+  }
+  return silences;
+}
+
+async function getVocalBandMeanDb(videoPath: string): Promise<number> {
   let stderr = "";
   try {
     const res = await execFileAsync(
@@ -41,7 +81,7 @@ export async function detectDialogueSplits(
         "-i",
         videoPath,
         "-af",
-        `silencedetect=noise=${noiseDb}:d=${minSilence}`,
+        "highpass=f=300,lowpass=f=3200,volumedetect",
         "-f",
         "null",
         "-",
@@ -53,79 +93,141 @@ export async function detectDialogueSplits(
     const e = err as { stderr?: string };
     stderr = e?.stderr || "";
   }
+  const m = stderr.match(/mean_volume:\s*(-?[0-9.]+)\s*dB/);
+  return m ? Number(m[1]) : -25;
+}
 
-  const silences: Array<[number, number]> = [];
-  let currentStart: number | null = null;
-  for (const line of stderr.split(/\r?\n/)) {
-    const mStart = line.match(/silence_start:\s*([0-9.]+)/);
-    const mEnd = line.match(/silence_end:\s*([0-9.]+)/);
-    if (mStart) {
-      currentStart = Number(mStart[1]);
-    } else if (mEnd && currentStart !== null) {
-      silences.push([currentStart, Number(mEnd[1])]);
-      currentStart = null;
-    }
+function sliceEvenly(start: number, end: number, maxDur: number): Array<[number, number]> {
+  const len = end - start;
+  if (len <= maxDur * 1.18) {
+    return [[start, end]];
   }
-  if (currentStart !== null) {
-    silences.push([currentStart, totalDur]);
+  const count = Math.max(2, Math.ceil(len / maxDur));
+  const step = len / count;
+  const out: Array<[number, number]> = [];
+  for (let i = 0; i < count; i++) {
+    const s = start + i * step;
+    const e = i === count - 1 ? end : start + (i + 1) * step;
+    out.push([s, e]);
+  }
+  return out;
+}
+
+export async function detectDialogueSplits(
+  videoPath: string,
+  minSilence = 0.5,
+  maxChunkDuration = 8.0,
+  breathing = 0.25
+): Promise<DialoguePart[]> {
+  const { duration: totalDur } = await getMediaInfo(videoPath);
+  if (totalDur <= 0) {
+    return [];
   }
 
-  const parts: DialoguePart[] = [];
+  const meanVocalDb = await getVocalBandMeanDb(videoPath);
+  const primaryNoiseDb = Math.max(-38, Math.min(-18, Math.round(meanVocalDb - 4)));
+  const silences = await runVocalSilenceDetect(videoPath, primaryNoiseDb, minSilence);
+
+  // Build initial speech intervals between primary pauses
+  const rawSegments: Array<[number, number]> = [];
   let cursor = 0;
-  let partId = 1;
 
   for (const [sStart, sEnd] of silences) {
-    const segEnd = Math.min(totalDur, sStart + breathing);
+    const gap = Math.max(0, sEnd - sStart);
+    const pad = Math.min(breathing, gap * 0.4);
+    const segEnd = Math.min(totalDur, sStart + pad);
     if (segEnd - cursor >= 1.2) {
-      parts.push({
-        id: partId++,
-        start: Number(cursor.toFixed(2)),
-        end: Number(segEnd.toFixed(2)),
-        duration: Number((segEnd - cursor).toFixed(2)),
-        sourceText: "",
-        translatedText: "",
-        ttsUrl: null,
-        renderedUrl: null,
-      });
+      rawSegments.push([cursor, segEnd]);
     }
-    cursor = Math.max(cursor, sEnd - breathing);
+    cursor = Math.max(cursor, sEnd - pad);
   }
 
   if (totalDur - cursor >= 1.2) {
-    parts.push({
-      id: partId++,
-      start: Number(cursor.toFixed(2)),
-      end: Number(totalDur.toFixed(2)),
-      duration: Number((totalDur - cursor).toFixed(2)),
-      sourceText: "",
-      translatedText: "",
-      ttsUrl: null,
-      renderedUrl: null,
-    });
+    rawSegments.push([cursor, totalDur]);
+  }
+  if (rawSegments.length === 0) {
+    rawSegments.push([0, totalDur]);
   }
 
-  // If continuous speech without >minSilence pauses, slice cleanly into 15s chunks
-  if (parts.length === 0) {
-    let t = 0;
-    while (t < totalDur) {
-      const e = Math.min(totalDur, t + 15);
-      if (e - t >= 0.8) {
-        parts.push({
-          id: partId++,
-          start: Number(t.toFixed(2)),
-          end: Number(e.toFixed(2)),
-          duration: Number((e - t).toFixed(2)),
-          sourceText: "",
-          translatedText: "",
-          ttsUrl: null,
-          renderedUrl: null,
-        });
+  // Subdivide any long segment (> maxChunkDuration * 1.18) using micro-pauses first, then balanced cuts
+  const refinedSegments: Array<[number, number]> = [];
+  const microNoiseDb = Math.max(-34, Math.min(-15, primaryNoiseDb + 4));
+
+  for (const [segStart, segEnd] of rawSegments) {
+    const segDur = segEnd - segStart;
+    if (segDur <= maxChunkDuration * 1.18) {
+      refinedSegments.push([segStart, segEnd]);
+      continue;
+    }
+
+    const microSilences = await runVocalSilenceDetect(
+      videoPath,
+      microNoiseDb,
+      0.18,
+      segStart,
+      segDur
+    );
+
+    const cutPoints: number[] = [];
+    for (const [ms, me] of microSilences) {
+      const mid = (ms + me) / 2;
+      if (mid > segStart + 2.0 && mid < segEnd - 2.0) {
+        cutPoints.push(mid);
       }
-      t = e;
+    }
+
+    let subStart = segStart;
+    while (segEnd - subStart > maxChunkDuration * 1.18) {
+      // Pick the micro-pause cut closest to maxChunkDuration * 0.85 within [3.0 .. maxChunkDuration]
+      const ideal = subStart + maxChunkDuration * 0.85;
+      const candidates = cutPoints.filter(
+        (cp) => cp >= subStart + 3.0 && cp <= subStart + maxChunkDuration * 1.15
+      );
+      if (candidates.length > 0) {
+        candidates.sort((a, b) => Math.abs(a - ideal) - Math.abs(b - ideal));
+        const chosen = candidates[0];
+        refinedSegments.push([subStart, chosen]);
+        subStart = chosen;
+      } else {
+        // No micro-pause before next cut or end: find next cutPoint if any, else end
+        const nextCut = cutPoints.find((cp) => cp > subStart + maxChunkDuration * 1.15);
+        const spanEnd = nextCut ?? segEnd;
+        const sliced = sliceEvenly(subStart, spanEnd, maxChunkDuration);
+        for (const piece of sliced) {
+          refinedSegments.push(piece);
+        }
+        subStart = spanEnd;
+      }
+    }
+    if (segEnd - subStart >= 0.8) {
+      refinedSegments.push([subStart, segEnd]);
     }
   }
 
-  return parts;
+  // Merge tiny trailing slivers (< 1.8s) into previous segment when reasonable
+  const finalSegments: Array<[number, number]> = [];
+  for (const [s, e] of refinedSegments) {
+    if (
+      finalSegments.length > 0 &&
+      e - s < 1.8 &&
+      e - finalSegments[finalSegments.length - 1][0] <= maxChunkDuration * 1.4
+    ) {
+      finalSegments[finalSegments.length - 1][1] = e;
+    } else if (e - s >= 0.8) {
+      finalSegments.push([s, e]);
+    }
+  }
+
+  return finalSegments.map(([s, e], idx) => ({
+    id: idx + 1,
+    start: Number(s.toFixed(2)),
+    end: Number(e.toFixed(2)),
+    duration: Number((e - s).toFixed(2)),
+    sourceText: "",
+    translatedText: "",
+    ttsUrl: null,
+    renderedUrl: null,
+  }));
 }
 
 export async function transcribePartsParallel(
@@ -634,3 +736,116 @@ Dialogue: 0,${fmt(t2Start)},${fmt(t2End)},Default,,0,0,0,,${line2}
 
   fs.rmSync(tempDir, { recursive: true, force: true });
 }
+
+async function hasAudioStream(filePath: string): Promise<boolean> {
+  try {
+    const { stdout } = await execFileAsync("ffprobe", [
+      "-v",
+      "error",
+      "-select_streams",
+      "a",
+      "-show_entries",
+      "stream=index",
+      "-of",
+      "csv=p=0",
+      filePath,
+    ]);
+    return stdout.trim().length > 0;
+  } catch {
+    return false;
+  }
+}
+
+export async function mergeRenderedClips(
+  clipPaths: string[],
+  rendersDir: string
+): Promise<{ outputPath: string; duration: number; clipCount: number }> {
+  if (clipPaths.length === 0) {
+    throw new Error("No rendered clips available to merge.");
+  }
+
+  fs.mkdirSync(rendersDir, { recursive: true });
+  const outMp4 = path.join(rendersDir, "merged_full.mp4");
+
+  if (clipPaths.length === 1) {
+    fs.copyFileSync(clipPaths[0], outMp4);
+    const info = await getMediaInfo(outMp4);
+    return {
+      outputPath: outMp4,
+      duration: Number(info.duration.toFixed(2)),
+      clipCount: 1,
+    };
+  }
+
+  const firstInfo = await getMediaInfo(clipPaths[0]);
+  const targetW = ensureEven(firstInfo.width || 1080);
+  const targetH = ensureEven(firstInfo.height || 1920);
+
+  const inputArgs: string[] = ["-y"];
+  const filterParts: string[] = [];
+  const concatInputs: string[] = [];
+
+  for (let i = 0; i < clipPaths.length; i++) {
+    const clip = clipPaths[i];
+    inputArgs.push("-i", path.basename(clip));
+    const info = i === 0 ? firstInfo : await getMediaInfo(clip);
+    const audioPresent = await hasAudioStream(clip);
+
+    filterParts.push(
+      `[${i}:v]scale=${targetW}:${targetH}:force_original_aspect_ratio=decrease,pad=${targetW}:${targetH}:(ow-iw)/2:(oh-ih)/2:black,setsar=1,fps=30,format=yuv420p[v${i}]`
+    );
+
+    if (audioPresent) {
+      filterParts.push(
+        `[${i}:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo[a${i}]`
+      );
+    } else {
+      const dur = Math.max(0.2, info.duration || 1.0);
+      filterParts.push(
+        `anullsrc=r=48000:cl=stereo,atrim=duration=${dur.toFixed(3)}[a${i}]`
+      );
+    }
+    concatInputs.push(`[v${i}][a${i}]`);
+  }
+
+  filterParts.push(
+    `${concatInputs.join("")}concat=n=${clipPaths.length}:v=1:a=1[outv][outa]`
+  );
+
+  await execFileAsync(
+    "ffmpeg",
+    [
+      ...inputArgs,
+      "-filter_complex",
+      filterParts.join(";"),
+      "-map",
+      "[outv]",
+      "-map",
+      "[outa]",
+      "-c:v",
+      "libx264",
+      "-preset",
+      "veryfast",
+      "-crf",
+      "20",
+      "-pix_fmt",
+      "yuv420p",
+      "-c:a",
+      "aac",
+      "-b:a",
+      "192k",
+      "-movflags",
+      "+faststart",
+      path.basename(outMp4),
+    ],
+    { cwd: path.resolve(rendersDir), maxBuffer: 40 * 1024 * 1024 }
+  );
+
+  const mergedInfo = await getMediaInfo(outMp4);
+  return {
+    outputPath: outMp4,
+    duration: Number(mergedInfo.duration.toFixed(2)),
+    clipCount: clipPaths.length,
+  };
+}
+
