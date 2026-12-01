@@ -5,6 +5,7 @@ import path from "path";
 import { getMediaInfo, generateTtsAudio } from "./ttsEngine.ts";
 import { createAssSubtitle, createWatermarkAss } from "./subtitleGen.ts";
 import { transcribeAudioChunk } from "./geminiService.ts";
+import { formatFfmpegError, getFfmpegBin, getFfprobeBin } from "./ffmpegPath.ts";
 import type { AspectRatioKey, DialoguePart, OutputResolution, StudioSettings } from "./types.ts";
 
 const execFileAsync = promisify(execFile);
@@ -51,9 +52,11 @@ async function runVocalSilenceDetect(
 
   let stderr = "";
   try {
-    const res = await execFileAsync("ffmpeg", args, { maxBuffer: 10 * 1024 * 1024 });
+    const res = await execFileAsync(getFfmpegBin(), args, { maxBuffer: 10 * 1024 * 1024 });
     stderr = res.stderr;
   } catch (err: unknown) {
+    const code = (err as NodeJS.ErrnoException | undefined)?.code;
+    if (code === "ENOENT") throw formatFfmpegError(err);
     const e = err as { stderr?: string };
     stderr = e?.stderr || "";
   }
@@ -82,7 +85,7 @@ async function getVocalBandMeanDb(videoPath: string): Promise<number> {
   let stderr = "";
   try {
     const res = await execFileAsync(
-      "ffmpeg",
+      getFfmpegBin(),
       [
         "-i",
         videoPath,
@@ -96,6 +99,8 @@ async function getVocalBandMeanDb(videoPath: string): Promise<number> {
     );
     stderr = res.stderr;
   } catch (err: unknown) {
+    const code = (err as NodeJS.ErrnoException | undefined)?.code;
+    if (code === "ENOENT") throw formatFfmpegError(err);
     const e = err as { stderr?: string };
     stderr = e?.stderr || "";
   }
@@ -256,25 +261,29 @@ export async function transcribePartsParallel(
     const mp3Path = path.join(workDir, `chunk_${part.id}.mp3`);
     const dur = Math.max(0.4, part.end - part.start);
     try {
-      await execFileAsync("ffmpeg", [
-        "-y",
-        "-ss",
-        String(part.start),
-        "-t",
-        String(dur),
-        "-i",
-        videoPath,
-        "-vn",
-        "-acodec",
-        "libmp3lame",
-        "-ar",
-        "16000",
-        "-ac",
-        "1",
-        "-b:a",
-        "64k",
-        mp3Path,
-      ]);
+      try {
+        await execFileAsync(getFfmpegBin(), [
+          "-y",
+          "-ss",
+          String(part.start),
+          "-t",
+          String(dur),
+          "-i",
+          videoPath,
+          "-vn",
+          "-acodec",
+          "libmp3lame",
+          "-ar",
+          "16000",
+          "-ac",
+          "1",
+          "-b:a",
+          "64k",
+          mp3Path,
+        ]);
+      } catch (ffErr) {
+        throw formatFfmpegError(ffErr);
+      }
       const text = await transcribeAudioChunk(mp3Path, language, "audio/mp3");
       results[part.id] = text;
       successCount++;
@@ -414,7 +423,7 @@ export async function renderDubbedClip(
   }
 
   if (hasSpeech && ttsDur > 0) {
-    await execFileAsync("ffmpeg", [
+    await execFileAsync(getFfmpegBin(), [
       "-y",
       "-i",
       ttsRaw,
@@ -735,10 +744,14 @@ export async function renderDubbedClip(
     path.basename(outMp4),
   ];
 
-  await execFileAsync("ffmpeg", cmdArgs, {
-    cwd: path.resolve(rendersDir),
-    maxBuffer: 20 * 1024 * 1024,
-  });
+  try {
+    await execFileAsync(getFfmpegBin(), cmdArgs, {
+      cwd: path.resolve(rendersDir),
+      maxBuffer: 20 * 1024 * 1024,
+    });
+  } catch (err) {
+    throw formatFfmpegError(err);
+  }
 
   // Clean up temporary render intermediates
   fs.rmSync(ttsRaw, { force: true });
@@ -813,7 +826,8 @@ Dialogue: 0,${fmt(t2Start)},${fmt(t2End)},Default,,0,0,0,,${line2}
 
   // Build combined audio track with 3.6s silence gap
   const combinedWav = path.join(tempDir, "combined.wav");
-  await execFileAsync("ffmpeg", [
+  try {
+    await execFileAsync(getFfmpegBin(), [
     "-y",
     "-i",
     a1,
@@ -839,9 +853,9 @@ Dialogue: 0,${fmt(t2Start)},${fmt(t2End)},Default,,0,0,0,,${line2}
   ]);
 
   // Render dark cinematic scene + Chinese caption quickly
-  await execFileAsync(
-    "ffmpeg",
-    [
+    await execFileAsync(
+      getFfmpegBin(),
+      [
       "-y",
       "-f",
       "lavfi",
@@ -868,15 +882,18 @@ Dialogue: 0,${fmt(t2Start)},${fmt(t2End)},Default,,0,0,0,,${line2}
       "-shortest",
       path.resolve(outMp4Path),
     ],
-    { cwd: tempDir, maxBuffer: 20 * 1024 * 1024 }
-  );
+      { cwd: tempDir, maxBuffer: 20 * 1024 * 1024 }
+    );
+  } catch (err) {
+    throw formatFfmpegError(err);
+  }
 
   fs.rmSync(tempDir, { recursive: true, force: true });
 }
 
 async function hasAudioStream(filePath: string): Promise<boolean> {
   try {
-    const { stdout } = await execFileAsync("ffprobe", [
+    const { stdout } = await execFileAsync(getFfprobeBin(), [
       "-v",
       "error",
       "-select_streams",
@@ -949,9 +966,10 @@ export async function mergeRenderedClips(
     `${concatInputs.join("")}concat=n=${clipPaths.length}:v=1:a=1[outv][outa]`
   );
 
-  await execFileAsync(
-    "ffmpeg",
-    [
+  try {
+    await execFileAsync(
+      getFfmpegBin(),
+      [
       ...inputArgs,
       "-filter_complex",
       filterParts.join(";"),
@@ -975,8 +993,11 @@ export async function mergeRenderedClips(
       "+faststart",
       path.basename(outMp4),
     ],
-    { cwd: path.resolve(rendersDir), maxBuffer: 40 * 1024 * 1024 }
-  );
+      { cwd: path.resolve(rendersDir), maxBuffer: 40 * 1024 * 1024 }
+    );
+  } catch (err) {
+    throw formatFfmpegError(err);
+  }
 
   const mergedInfo = await getMediaInfo(outMp4);
   return {

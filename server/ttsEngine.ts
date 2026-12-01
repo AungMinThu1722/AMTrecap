@@ -3,6 +3,7 @@ import { promisify } from "util";
 import fs from "fs";
 import path from "path";
 import { MsEdgeTTS, OUTPUT_FORMAT } from "msedge-tts";
+import { formatFfmpegError, getFfmpegBin, getFfprobeBin } from "./ffmpegPath.ts";
 import type { VoiceOption } from "./types.ts";
 
 const execFileAsync = promisify(execFile);
@@ -127,15 +128,21 @@ export async function getMediaInfo(filePath: string): Promise<{
   width: number;
   height: number;
 }> {
-  const { stdout } = await execFileAsync("ffprobe", [
-    "-v",
-    "quiet",
-    "-print_format",
-    "json",
-    "-show_format",
-    "-show_streams",
-    filePath,
-  ]);
+  let stdout = "";
+  try {
+    const res = await execFileAsync(getFfprobeBin(), [
+      "-v",
+      "quiet",
+      "-print_format",
+      "json",
+      "-show_format",
+      "-show_streams",
+      filePath,
+    ]);
+    stdout = res.stdout;
+  } catch (err) {
+    throw formatFfmpegError(err);
+  }
   const data = JSON.parse(stdout);
   const duration = Number(data?.format?.duration || 0);
   const videoStream = Array.isArray(data?.streams)
@@ -190,16 +197,20 @@ export async function generateTtsAudio(
         rate: rateStr,
       });
 
-      await execFileAsync("ffmpeg", [
-        "-y",
-        "-i",
-        audioFilePath,
-        "-ar",
-        "24000",
-        "-ac",
-        "1",
-        outputPath,
-      ]);
+      try {
+        await execFileAsync(getFfmpegBin(), [
+          "-y",
+          "-i",
+          audioFilePath,
+          "-ar",
+          "24000",
+          "-ac",
+          "1",
+          outputPath,
+        ]);
+      } catch (ffErr) {
+        throw formatFfmpegError(ffErr);
+      }
 
       const info = await getMediaInfo(outputPath);
       if (info.duration > 0) {

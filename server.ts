@@ -13,6 +13,10 @@ import {
   getMediaInfo,
 } from "./server/ttsEngine.ts";
 import {
+  checkFfmpegAvailable,
+  FFMPEG_INSTALL_HINT,
+} from "./server/ffmpegPath.ts";
+import {
   buildTranslationPrompt,
   parseTranslatedScript,
   translatePartsWithGemini,
@@ -56,10 +60,15 @@ async function startServer() {
   app.use(express.json({ limit: "10mb" }));
 
   // Safe configuration check (never exposes secrets)
-  app.get("/api/config-status", (_req, res) => {
+  app.get("/api/config-status", async (_req, res) => {
     const key = process.env.GEMINI_API_KEY?.trim();
     const geminiConfigured = Boolean(key && key !== "MY_GEMINI_API_KEY");
-    res.json({ geminiConfigured });
+    const ffmpegAvailable = await checkFfmpegAvailable();
+    res.json({
+      geminiConfigured,
+      ffmpegAvailable,
+      ffmpegHint: ffmpegAvailable ? undefined : FFMPEG_INSTALL_HINT,
+    });
   });
 
   // Voices list

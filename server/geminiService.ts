@@ -6,7 +6,7 @@ function getGeminiClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
   if (!apiKey || apiKey === "MY_GEMINI_API_KEY") {
     throw new Error(
-      "GEMINI_API_KEY is not set. Please configure GEMINI_API_KEY in AI Studio Settings > Secrets and retry."
+      "GEMINI_API_KEY is not set. Add GEMINI_API_KEY in a local .env file (Linux/Termux) or AI Studio Settings > Secrets, then restart the server."
     );
   }
   return new GoogleGenAI({
@@ -35,12 +35,12 @@ function normalizeGeminiError(err: unknown): Error {
   const raw = extractReadableError(err);
   if (/API_KEY_INVALID|PERMISSION_DENIED|401|403/i.test(raw)) {
     return new Error(
-      "Gemini API key is missing or invalid. Please check GEMINI_API_KEY in Settings > Secrets."
+      "Gemini API key is missing or invalid. Please check GEMINI_API_KEY in your .env file or Settings > Secrets."
     );
   }
   if (/RESOURCE_EXHAUSTED|429/i.test(raw)) {
     return new Error(
-      "Gemini API rate limit reached (429). Try fewer parallel workers (1W/2W) or check your key quota in Settings > Secrets."
+      "Gemini API rate limit reached (429). Try fewer parallel workers (1W/2W) or check your key quota."
     );
   }
   if (/503|UNAVAILABLE|high demand/i.test(raw)) {

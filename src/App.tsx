@@ -46,10 +46,21 @@ export default function App() {
     fetch("/api/config-status")
       .then((r) => r.json())
       .then((d) => {
-        if (d && d.geminiConfigured === false) {
-          setErrorMessage(
-            "GEMINI_API_KEY is not configured yet. Please add GEMINI_API_KEY in AI Studio Settings > Secrets to enable AI transcription and translation."
+        if (!d) return;
+        const warnings: string[] = [];
+        if (d.ffmpegAvailable === false) {
+          warnings.push(
+            d.ffmpegHint ||
+              "FFmpeg/ffprobe is missing. Run `pkg install ffmpeg` (Termux) or `sudo apt install -y ffmpeg` (Ubuntu/Debian), then restart the server."
           );
+        }
+        if (d.geminiConfigured === false) {
+          warnings.push(
+            "GEMINI_API_KEY is not configured. On Linux/Termux, add GEMINI_API_KEY=\"your_key\" to a .env file (cp .env.example .env) and restart the server, or add it in AI Studio Settings > Secrets."
+          );
+        }
+        if (warnings.length > 0) {
+          setErrorMessage(warnings.join(" | "));
         }
       })
       .catch(() => {});
