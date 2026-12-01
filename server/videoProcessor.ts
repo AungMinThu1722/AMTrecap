@@ -302,7 +302,6 @@ export async function transcribePartsParallel(
         await processSinglePart(part);
       } catch (err) {
         const errorObj = err instanceof Error ? err : new Error(String(err));
-        console.warn(`Failed transcribing part ${part.id}:`, errorObj.message);
         if (/GEMINI_API_KEY|API key|Settings > Secrets/i.test(errorObj.message)) {
           fatalAuthError = errorObj;
         } else {
@@ -319,15 +318,25 @@ export async function transcribePartsParallel(
     throw fatalAuthError;
   }
 
-  // Sequential retry pass for any parts that hit transient 503/rate-limit errors
-  for (const part of failedParts) {
-    try {
-      await new Promise((r) => setTimeout(r, 800));
-      await processSinglePart(part);
-    } catch (err) {
-      lastTransientError = err instanceof Error ? err : new Error(String(err));
-      results[part.id] = "";
+  // Up to 2 sequential retry passes for any parts that hit transient 503/rate-limit errors
+  let remaining = failedParts;
+  for (let pass = 0; pass < 2 && remaining.length > 0; pass++) {
+    const nextRemaining: DialoguePart[] = [];
+    for (const part of remaining) {
+      try {
+        await new Promise((r) => setTimeout(r, 1000 * (pass + 1)));
+        await processSinglePart(part);
+      } catch (err) {
+        lastTransientError = err instanceof Error ? err : new Error(String(err));
+        nextRemaining.push(part);
+      }
     }
+    remaining = nextRemaining;
+  }
+
+  for (const part of remaining) {
+    console.warn(`Failed transcribing part ${part.id}:`, lastTransientError?.message || "Unknown error");
+    results[part.id] = "";
   }
 
   if (lastTransientError && successCount === 0) {
@@ -391,41 +400,77 @@ export async function renderDubbedClip(
     }
   }
 
-  // Bidirectional Audio + Video Auto-Sync math
-  let audioTempo = 1.0;
-  let videoPtsFactor = 1.0;
-  let padFreezeDur = 0.0;
-  let finalDur = clipDur;
+  // Calculate Freeze Frame checkpoints early so Auto-Sync accounts for freeze pause time
+  const freezeEnabled = Boolean(settings.enableFreezeFrame);
+  const freezeInterval = Math.max(2.0, Number(settings.freezeInterval || 6));
+  const freezeDuration = Math.max(0.5, Math.min(4.0, Number(settings.freezeDuration || 1)));
+  const zoomDelta = Math.max(0.02, Math.min(0.6, (settings.zoomPower || 1.25) - 1));
 
-  if (hasSpeech && ttsDur > 0) {
-    if (ttsDur > clipDur) {
-      // Myanmar speech is longer than video clip:
-      // Gently speed audio up to 1.15x, and stretch/freeze video to absorb the rest
-      if (ttsDur / clipDur <= 1.15) {
-        audioTempo = ttsDur / clipDur;
-        finalDur = clipDur;
-      } else {
-        audioTempo = 1.15;
-        const adjTtsDur = ttsDur / audioTempo;
-        videoPtsFactor = Math.min(1.35, adjTtsDur / clipDur);
-        const stretchedVid = clipDur * videoPtsFactor;
-        if (adjTtsDur > stretchedVid + 0.05) {
-          padFreezeDur = adjTtsDur - stretchedVid;
-        }
-        finalDur = adjTtsDur;
-      }
-    } else {
-      // Myanmar speech is shorter than video clip:
-      // Gently speed video up to 1.15x (or keep minimal 0.3s breathing pause)
-      if (clipDur / ttsDur <= 1.15) {
-        videoPtsFactor = ttsDur / clipDur;
-        finalDur = ttsDur;
-      } else {
-        videoPtsFactor = 0.87;
-        finalDur = Math.max(ttsDur + 0.25, clipDur * videoPtsFactor);
+  const rawFreezeOffsets: number[] = [];
+  if (freezeEnabled) {
+    // 1. Global timeline checkpoints (k * interval) that fall inside [part.start, part.end]
+    const firstK = Math.max(1, Math.ceil((part.start + 0.25) / freezeInterval));
+    for (let k = firstK; rawFreezeOffsets.length < 8; k++) {
+      const globalT = k * freezeInterval;
+      if (globalT > part.end - 0.2) break;
+      const offset = globalT - part.start;
+      if (offset >= 0.25) {
+        rawFreezeOffsets.push(offset);
       }
     }
+
+    // 2. Long standalone clip fallback (if no global multiple landed cleanly inside)
+    if (rawFreezeOffsets.length === 0 && clipDur >= freezeInterval + 0.35) {
+      for (let t = freezeInterval; t <= clipDur - 0.2 && rawFreezeOffsets.length < 8; t += freezeInterval) {
+        rawFreezeOffsets.push(t);
+      }
+    }
+
+    // 3. Opening / medium standalone clip fallback so enabling Freeze Frame is always visible
+    if (
+      rawFreezeOffsets.length === 0 &&
+      clipDur >= 1.8 &&
+      (part.id === 1 || clipDur >= freezeInterval * 0.7)
+    ) {
+      rawFreezeOffsets.push(Math.min(clipDur - 0.25, Math.max(0.8, clipDur * 0.65)));
+    }
   }
+
+  // Deduplicate freeze checkpoints that are too close together (< 1.5s)
+  const srcFreezeOffsets: number[] = [];
+  for (const t of rawFreezeOffsets.sort((a, b) => a - b)) {
+    if (srcFreezeOffsets.length === 0 || t - srcFreezeOffsets[srcFreezeOffsets.length - 1] >= 1.5) {
+      srcFreezeOffsets.push(t);
+    }
+  }
+  const freezeAddedTotal = freezeEnabled ? srcFreezeOffsets.length * freezeDuration : 0;
+
+  // Audio-First Video Speed & Length Adjustment (keep audio natural 1.0x, adjust video speed)
+  const audioTempo = 1.0;
+  const manualVideoSpeed =
+    typeof part.videoSpeed === "number" && Number.isFinite(part.videoSpeed) && part.videoSpeed > 0
+      ? Math.max(0.35, Math.min(2.5, part.videoSpeed))
+      : null;
+
+  let videoPtsFactor = 1.0;
+  if (manualVideoSpeed !== null) {
+    videoPtsFactor = 1 / manualVideoSpeed;
+  } else if (hasSpeech && ttsDur > 0) {
+    const motionTarget =
+      ttsDur > freezeAddedTotal + 0.5
+        ? ttsDur - freezeAddedTotal
+        : Math.max(clipDur * 0.55, ttsDur * 0.7);
+    const idealPtsFactor = motionTarget / clipDur;
+    // Allow slow-motion down to 0.40x (2.5x longer) and speed-up up to 2.22x (0.45x PTS)
+    videoPtsFactor = Math.max(0.45, Math.min(2.5, idealPtsFactor));
+  }
+
+  const scaledVideoDur = clipDur * videoPtsFactor;
+  const videoAfterFreezeDur = scaledVideoDur + freezeAddedTotal;
+  const finalDur =
+    hasSpeech && ttsDur > 0
+      ? Math.max(videoAfterFreezeDur, ttsDur)
+      : videoAfterFreezeDur;
 
   if (hasSpeech && ttsDur > 0) {
     await execFileAsync(getFfmpegBin(), [
@@ -502,10 +547,11 @@ export async function renderDubbedClip(
   }
 
   // Build FFmpeg Filter Complex
-  const vFilters: string[] = [`setpts=${videoPtsFactor.toFixed(4)}*PTS`];
-  if (padFreezeDur > 0.05) {
-    vFilters.push(`tpad=stop_mode=clone:stop_duration=${padFreezeDur.toFixed(3)}`);
-  }
+  const vFilters: string[] = [
+    `setpts=${videoPtsFactor.toFixed(4)}*PTS`,
+    "fps=30",
+    "setsar=1",
+  ];
   if (settings.mirrorVideo) {
     vFilters.push("hflip");
   }
@@ -521,6 +567,7 @@ export async function renderDubbedClip(
       `pad=${outW}:${outH}:(ow-iw)/2:(oh-ih)/2:black`
     );
   }
+  vFilters.push("format=yuv420p");
 
   const filterParts: string[] = [`[0:v]${vFilters.join(",")}[base]`];
   let currentLabel = "base";
@@ -564,77 +611,64 @@ export async function renderDubbedClip(
     currentLabel = "after_lblur";
   }
 
-  // Fair Use Freeze Frame: pause every freezeInterval (4/6/10s) for freezeDuration (1/2/3s)
-  // and apply zoom-in ONLY on the frozen frame (beneath Border, Logo, Watermark & Subtitles)
-  if (settings.enableFreezeFrame) {
-    const interval = Math.max(2.0, Number(settings.freezeInterval || 6));
-    const fDur = Math.max(0.5, Math.min(4.0, Number(settings.freezeDuration || 1)));
-    const zoomDelta = Math.max(0.02, Math.min(0.6, (settings.zoomPower || 1.25) - 1));
-
+  // Fair Use Freeze Frame: pause at calculated checkpoints for freezeDuration (1/2/3s),
+  // apply zoom-in ONLY on the frozen frame, then resume seamlessly from that exact frame.
+  if (freezeEnabled && srcFreezeOffsets.length > 0) {
     type FreezeSeg =
       | { type: "play"; srcStart: number; srcEnd: number }
       | { type: "freeze"; frameAt: number; dur: number; fx: number; fy: number };
 
     const specs: FreezeSeg[] = [];
-    let srcCursor = 0;
-    let outElapsed = 0;
+    let cursor = 0;
     let freezeIdx = 0;
+    const anchors = [
+      [0.5, 0.45],
+      [0.42, 0.38],
+      [0.58, 0.38],
+      [0.5, 0.52],
+    ];
 
-    while (outElapsed + interval + 0.35 < finalDur && freezeIdx < 8) {
-      const playEnd = srcCursor + interval;
-      if (playEnd >= finalDur - 0.15) break;
-      specs.push({ type: "play", srcStart: srcCursor, srcEnd: playEnd });
-      srcCursor = playEnd;
-      outElapsed += interval;
+    for (const rawOffset of srcFreezeOffsets) {
+      const tPlay = Math.max(
+        0.15,
+        Math.min(Math.max(0.15, scaledVideoDur - 0.16), rawOffset * videoPtsFactor)
+      );
+      if (tPlay - cursor < 0.12) continue;
 
-      const thisFreeze = Math.min(fDur, Math.max(0.5, finalDur - outElapsed - 0.15));
-      const anchors = [
-        [0.5, 0.45],
-        [0.42, 0.38],
-        [0.58, 0.38],
-        [0.5, 0.52],
-      ];
+      specs.push({ type: "play", srcStart: cursor, srcEnd: tPlay });
       const [fx, fy] = settings.randomZoom
         ? anchors[freezeIdx % anchors.length]
         : [0.5, 0.5];
-
       specs.push({
         type: "freeze",
-        frameAt: Math.max(0, srcCursor - 0.04),
-        dur: thisFreeze,
+        frameAt: Math.max(0.03, tPlay - 0.03),
+        dur: freezeDuration,
         fx,
         fy,
       });
-      outElapsed += thisFreeze;
+      cursor = tPlay;
       freezeIdx++;
     }
 
-    const remaining = finalDur - outElapsed;
-    if (specs.length > 0 && remaining > 0.08) {
-      specs.push({
-        type: "play",
-        srcStart: srcCursor,
-        srcEnd: Math.min(finalDur, srcCursor + remaining),
-      });
+    if (specs.length > 0 && scaledVideoDur - cursor > 0.08) {
+      specs.push({ type: "play", srcStart: cursor, srcEnd: scaledVideoDur });
     }
 
     if (specs.length >= 2) {
       const splitLabels = specs.map((_, i) => `[fz_in_${i}]`).join("");
-      filterParts.push(
-        `[${currentLabel}]fps=30,setsar=1,split=${specs.length}${splitLabels}`
-      );
+      filterParts.push(`[${currentLabel}]split=${specs.length}${splitLabels}`);
       const outLabels: string[] = [];
 
       specs.forEach((seg, i) => {
         if (seg.type === "play") {
           filterParts.push(
-            `[fz_in_${i}]trim=start=${seg.srcStart.toFixed(3)}:end=${seg.srcEnd.toFixed(3)},setpts=PTS-STARTPTS[fz_out_${i}]`
+            `[fz_in_${i}]trim=start=${seg.srcStart.toFixed(3)}:end=${seg.srcEnd.toFixed(3)},setpts=PTS-STARTPTS,fps=30,setsar=1,format=yuv420p[fz_out_${i}]`
           );
         } else {
           const frames = Math.max(15, Math.round(seg.dur * 30));
-          const frameEnd = (seg.frameAt + 0.12).toFixed(3);
+          const safeStart = Math.max(0.02, Math.min(seg.frameAt, Math.max(0.02, scaledVideoDur - 0.1)));
           filterParts.push(
-            `[fz_in_${i}]trim=start=${seg.frameAt.toFixed(3)}:end=${frameEnd},select=eq(n\\,0),setpts=PTS-STARTPTS,zoompan=z='1+${zoomDelta.toFixed(3)}*min(1\\,on/${frames})':x='(iw-iw/zoom)*${seg.fx}':y='(ih-ih/zoom)*${seg.fy}':d=${frames}:s=${outW}x${outH}:fps=30,setpts=PTS-STARTPTS[fz_out_${i}]`
+            `[fz_in_${i}]trim=start=${safeStart.toFixed(3)},setpts=PTS-STARTPTS,trim=start_frame=0:end_frame=1,zoompan=z='1+${zoomDelta.toFixed(3)}*min(1\\,on/${frames})':x='(iw-iw/zoom)*${seg.fx}':y='(ih-ih/zoom)*${seg.fy}':d=${frames}:s=${outW}x${outH}:fps=30,setsar=1,format=yuv420p,setpts=PTS-STARTPTS[fz_out_${i}]`
           );
         }
         outLabels.push(`[fz_out_${i}]`);
@@ -645,6 +679,15 @@ export async function renderDubbedClip(
       );
       currentLabel = "after_freeze";
     }
+  }
+
+  // If audio is still longer than video + freeze pauses (e.g. >2.5x TTS length or manual speed), hold final frame cleanly
+  if (finalDur > videoAfterFreezeDur + 0.04) {
+    const extraPad = finalDur - videoAfterFreezeDur;
+    filterParts.push(
+      `[${currentLabel}]tpad=stop_mode=clone:stop_duration=${extraPad.toFixed(3)}[after_tpad]`
+    );
+    currentLabel = "after_tpad";
   }
 
   // Video Border Frame (manual thickness, separation gap & color)
@@ -709,7 +752,7 @@ export async function renderDubbedClip(
     currentLabel = "outv";
   }
 
-  // Audio mixing (TTS + optional BGM, or fallback original audio)
+  // Audio mixing (TTS + optional BGM, or fallback original audio matched to video speed)
   let audioMap = "0:a?";
   if (hasTtsFile && hasBgm) {
     const bgmVol = Math.max(0.02, Math.min(1.0, settings.bgmVolume / 100));
@@ -720,6 +763,25 @@ export async function renderDubbedClip(
     audioMap = "[outa]";
   } else if (hasTtsFile) {
     audioMap = `${ttsInputIdx}:a`;
+  } else {
+    const srcHasAudio = await hasAudioStream(videoPath);
+    if (srcHasAudio) {
+      const origTempo = 1 / videoPtsFactor;
+      const atempoChain: string[] = [];
+      let rem = origTempo;
+      while (rem < 0.5) {
+        atempoChain.push("atempo=0.5");
+        rem /= 0.5;
+      }
+      while (rem > 2.0) {
+        atempoChain.push("atempo=2.0");
+        rem /= 2.0;
+      }
+      atempoChain.push(`atempo=${rem.toFixed(4)}`);
+      atempoChain.push(`apad=whole_dur=${finalDur.toFixed(3)}`);
+      filterParts.push(`[0:a]${atempoChain.join(",")}[outa_orig]`);
+      audioMap = "[outa_orig]";
+    }
   }
 
   const cmdArgs = [

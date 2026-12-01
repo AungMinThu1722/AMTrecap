@@ -28,6 +28,7 @@ interface TranslationSyncViewProps {
   onAutoTranslate: () => Promise<void>;
   onUpdatePartText: (partId: number, field: "sourceText" | "translatedText", val: string) => void;
   onToggleOriginalSound: (partId: number) => void;
+  onUpdatePartVideoSpeed: (partId: number, speed: number | null) => void;
   onGenerateTtsPart: (partId: number) => Promise<void>;
   onGenerateAllTts: () => Promise<void>;
   onRenderPart: (partId: number) => Promise<void>;
@@ -60,6 +61,7 @@ export function TranslationSyncView({
   onAutoTranslate,
   onUpdatePartText,
   onToggleOriginalSound,
+  onUpdatePartVideoSpeed,
   onGenerateTtsPart,
   onGenerateAllTts,
   onRenderPart,
@@ -525,6 +527,78 @@ export function TranslationSyncView({
                   </div>
                 )}
 
+                {/* Per-Clip Video Speed & Auto-Length Adjustment */}
+                {(() => {
+                  const hasManualSpeed = typeof part.videoSpeed === "number" && part.videoSpeed > 0;
+                  const ttsD = part.ttsDuration ?? 0;
+                  const autoSpeed =
+                    !isOriginalSound && ttsD > 0
+                      ? Math.max(0.4, Math.min(2.22, part.duration / ttsD))
+                      : 1.0;
+                  const activeSpeed = hasManualSpeed ? part.videoSpeed! : autoSpeed;
+                  const estVideoDur = part.duration / activeSpeed;
+                  const estFinalDur =
+                    !isOriginalSound && ttsD > 0 ? Math.max(estVideoDur, ttsD) : estVideoDur;
+
+                  return (
+                    <div className="pt-2.5 border-t border-slate-800/80 space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                        <span className="text-slate-300 font-medium">
+                          Clip Video Speed
+                        </span>
+                        <span className="font-mono tabular-nums text-cyan-300">
+                          {hasManualSpeed
+                            ? `Manual ${activeSpeed.toFixed(2)}x`
+                            : ttsD > 0 && !isOriginalSound
+                            ? `Auto ${activeSpeed.toFixed(2)}x`
+                            : "Auto"}
+                          {" · "}
+                          Est. {estFinalDur.toFixed(2)}s
+                        </span>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => onUpdatePartVideoSpeed(part.id, null)}
+                          className={`px-2 py-0.5 rounded text-[11px] font-medium border transition-colors ${
+                            !hasManualSpeed
+                              ? "bg-cyan-500/20 border-cyan-500/50 text-cyan-200"
+                              : "bg-[#0B0F17] border-slate-700 text-slate-400 hover:text-slate-200"
+                          }`}
+                        >
+                          Auto
+                        </button>
+                        {[0.5, 0.75, 1.0, 1.25, 1.5].map((sp) => (
+                          <button
+                            key={sp}
+                            type="button"
+                            onClick={() => onUpdatePartVideoSpeed(part.id, sp)}
+                            className={`px-2 py-0.5 rounded text-[11px] font-mono border transition-colors ${
+                              hasManualSpeed && Math.abs(part.videoSpeed! - sp) < 0.03
+                                ? "bg-indigo-600 border-indigo-500 text-white"
+                                : "bg-[#0B0F17] border-slate-800 text-slate-400 hover:text-slate-200"
+                            }`}
+                          >
+                            {sp}x
+                          </button>
+                        ))}
+                        <input
+                          type="range"
+                          min={0.4}
+                          max={2.0}
+                          step={0.05}
+                          value={Math.max(0.4, Math.min(2.0, activeSpeed))}
+                          onChange={(e) =>
+                            onUpdatePartVideoSpeed(part.id, Number(e.target.value))
+                          }
+                          className="flex-1 min-w-[90px] accent-indigo-500"
+                        />
+                      </div>
+                    </div>
+                  );
+                })()}
+
                 {/* Edge TTS Audio Preview Row */}
                 {!isOriginalSound && part.ttsUrl && (
                   <div className="pt-2.5 border-t border-slate-800/80 space-y-2">
@@ -556,8 +630,8 @@ export function TranslationSyncView({
                       {part.syncInfo && (
                         <span className="text-slate-400 font-mono tabular-nums">
                           · {part.syncInfo.ttsDuration > 0
-                            ? `TTS ${part.syncInfo.ttsDuration}s → Clip ${part.syncInfo.finalDuration}s (${part.syncInfo.audioTempo}x)`
-                            : `Clip ${part.syncInfo.finalDuration}s`}
+                            ? `TTS ${part.syncInfo.ttsDuration}s → Clip ${part.syncInfo.finalDuration}s (${part.syncInfo.videoSpeed}x vid)`
+                            : `Clip ${part.syncInfo.finalDuration}s (${part.syncInfo.videoSpeed}x vid)`}
                         </span>
                       )}
                     </div>

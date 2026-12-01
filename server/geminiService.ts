@@ -74,7 +74,22 @@ function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise
   });
 }
 
-let transcribeFallbackUntil = 0;
+let transcribeModelSupported: boolean | null = null;
+let transcribeProbeLock: Promise<void> | null = null;
+
+function isTransientGeminiError(msg: string): boolean {
+  return /503|429|UNAVAILABLE|RESOURCE_EXHAUSTED|high demand|overloaded|timed out|ETIMEDOUT|ECONNRESET|fetch failed|network/i.test(
+    msg
+  );
+}
+
+function isModelNotFoundError(msg: string): boolean {
+  return /404|NOT_FOUND|not found for API version|not supported for generateContent/i.test(msg);
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 export async function transcribeAudioChunk(
   audioPath: string,
@@ -95,54 +110,106 @@ export async function transcribeAudioChunk(
   const langLabel = langMap[sourceLanguage] || "Chinese";
   const promptText = `Transcribe ONLY the spoken dialogue in ${langLabel} from this audio clip. Return ONLY the clean spoken text with no timestamps, no speaker labels, and no commentary. If there is no speech, return exactly: (No speech detected)`;
 
-  const now = Date.now();
-  const modelsToTry =
-    now < transcribeFallbackUntil
-      ? ["gemini-4-hydrogen", "gemini-3.1-flash-lite"]
-      : ["gemini-3.5-transcribe", "gemini-4-hydrogen", "gemini-3.1-flash-lite"];
+  async function callModel(model: string): Promise<string> {
+    const config =
+      model === "gemini-3.1-flash-lite"
+        ? { thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL } }
+        : model === "gemini-4-hydrogen"
+        ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+        : undefined;
+
+    const timeoutMs =
+      model === "gemini-3.5-transcribe"
+        ? 15000
+        : model === "gemini-3.1-flash-lite"
+        ? 45000
+        : 50000;
+
+    const response = await withTimeout(
+      ai.models.generateContent({
+        model,
+        contents: {
+          parts: [
+            {
+              inlineData: {
+                mimeType,
+                data: base64Audio,
+              },
+            },
+            { text: promptText },
+          ],
+        },
+        ...(config ? { config } : {}),
+      }),
+      timeoutMs,
+      model
+    );
+    const text = (response.text ?? "").trim();
+    return text || "(No speech detected)";
+  }
+
+  // Probe gemini-3.5-transcribe once per process with a lock so parallel workers don't spam 404s
+  if (transcribeModelSupported === null) {
+    if (transcribeProbeLock) {
+      await transcribeProbeLock;
+    } else {
+      let releaseProbe!: () => void;
+      transcribeProbeLock = new Promise<void>((res) => {
+        releaseProbe = res;
+      });
+      try {
+        const probeResult = await callModel("gemini-3.5-transcribe");
+        transcribeModelSupported = true;
+        return probeResult;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (/API_KEY_INVALID|PERMISSION_DENIED|401|403/i.test(msg)) {
+          throw normalizeGeminiError(err);
+        }
+        if (isModelNotFoundError(msg)) {
+          transcribeModelSupported = false;
+        }
+      } finally {
+        releaseProbe();
+        transcribeProbeLock = null;
+      }
+    }
+  }
+
+  const baseModels =
+    transcribeModelSupported === true
+      ? ["gemini-3.5-transcribe", "gemini-3.1-flash-lite", "gemini-4-hydrogen"]
+      : ["gemini-3.1-flash-lite", "gemini-4-hydrogen"];
 
   let lastError: unknown;
+  const maxRounds = 3;
 
-  for (const model of modelsToTry) {
-    try {
-      const config =
-        model === "gemini-4-hydrogen"
-          ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
-          : model === "gemini-3.1-flash-lite"
-          ? { thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL } }
-          : undefined;
+  for (let round = 0; round < maxRounds; round++) {
+    for (const model of baseModels) {
+      if (model === "gemini-3.5-transcribe" && transcribeModelSupported === false) {
+        continue;
+      }
+      try {
+        return await callModel(model);
+      } catch (err) {
+        lastError = err;
+        const msg = err instanceof Error ? err.message : String(err);
+        if (/API_KEY_INVALID|PERMISSION_DENIED|401|403/i.test(msg)) {
+          throw normalizeGeminiError(err);
+        }
+        if (model === "gemini-3.5-transcribe" && isModelNotFoundError(msg)) {
+          transcribeModelSupported = false;
+          continue;
+        }
+        if (!isTransientGeminiError(msg)) {
+          console.warn(`[transcribe] ${model} fallback:`, extractReadableError(err));
+        }
+      }
+    }
 
-      const response = await withTimeout(
-        ai.models.generateContent({
-          model,
-          contents: {
-            parts: [
-              {
-                inlineData: {
-                  mimeType,
-                  data: base64Audio,
-                },
-              },
-              { text: promptText },
-            ],
-          },
-          ...(config ? { config } : {}),
-        }),
-        model === "gemini-3.5-transcribe" ? 12000 : 25000,
-        model
-      );
-      const text = (response.text ?? "").trim();
-      return text || "(No speech detected)";
-    } catch (err) {
-      lastError = err;
-      const msg = err instanceof Error ? err.message : String(err);
-      console.warn(`[transcribe] ${model} error:`, msg);
-      if (/API_KEY_INVALID|PERMISSION_DENIED|401|403/i.test(msg)) {
-        throw normalizeGeminiError(err);
-      }
-      if (model === "gemini-3.5-transcribe") {
-        transcribeFallbackUntil = Date.now() + 120_000;
-      }
+    if (round < maxRounds - 1) {
+      const jitter = Math.floor(Math.random() * 500);
+      await sleep(1200 * (round + 1) + jitter);
     }
   }
 
@@ -275,25 +342,34 @@ export async function translatePartsWithGemini(
     let lastError: unknown;
     let succeeded = false;
 
-    for (const model of ["gemini-4-hydrogen", "gemini-3.1-flash-lite"]) {
-      try {
-        const response = await ai.models.generateContent({
-          model,
-          contents: prompt,
-        });
+    for (let round = 0; round < 2 && !succeeded; round++) {
+      for (const model of ["gemini-3.1-flash-lite", "gemini-4-hydrogen"]) {
+        try {
+          const response = await withTimeout(
+            ai.models.generateContent({
+              model,
+              contents: prompt,
+            }),
+            45000,
+            model
+          );
 
-        const rawOutput = (response.text ?? "").trim();
-        const parsed = parseTranslatedScript(rawOutput);
-        Object.assign(allParsed, parsed);
-        rawChunks.push(rawOutput);
-        succeeded = true;
-        break;
-      } catch (err) {
-        lastError = err;
-        const msg = err instanceof Error ? err.message : String(err);
-        if (/API_KEY_INVALID|PERMISSION_DENIED|401|403/i.test(msg)) {
-          throw normalizeGeminiError(err);
+          const rawOutput = (response.text ?? "").trim();
+          const parsed = parseTranslatedScript(rawOutput);
+          Object.assign(allParsed, parsed);
+          rawChunks.push(rawOutput);
+          succeeded = true;
+          break;
+        } catch (err) {
+          lastError = err;
+          const msg = err instanceof Error ? err.message : String(err);
+          if (/API_KEY_INVALID|PERMISSION_DENIED|401|403/i.test(msg)) {
+            throw normalizeGeminiError(err);
+          }
         }
+      }
+      if (!succeeded && round === 0) {
+        await sleep(1200);
       }
     }
 

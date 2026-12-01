@@ -111,6 +111,7 @@ export interface DialoguePart {
   sourceText: string;
   translatedText: string;
   useOriginalSound?: boolean;
+  videoSpeed?: number | null;
   ttsUrl: string | null;
   ttsDuration?: number;
   renderedUrl: string | null;

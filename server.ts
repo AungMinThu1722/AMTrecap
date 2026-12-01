@@ -455,6 +455,11 @@ async function startServer() {
     if (typeof req.body?.useOriginalSound === "boolean") {
       part.useOriginalSound = req.body.useOriginalSound;
     }
+    if (req.body?.videoSpeed === null) {
+      part.videoSpeed = null;
+    } else if (typeof req.body?.videoSpeed === "number" && Number.isFinite(req.body.videoSpeed)) {
+      part.videoSpeed = Math.max(0.35, Math.min(2.5, Number(req.body.videoSpeed.toFixed(2))));
+    }
     res.json({ part });
   });
 
@@ -556,6 +561,11 @@ async function startServer() {
       }
       if (typeof req.body?.useOriginalSound === "boolean") {
         part.useOriginalSound = req.body.useOriginalSound;
+      }
+      if (req.body?.videoSpeed === null) {
+        part.videoSpeed = null;
+      } else if (typeof req.body?.videoSpeed === "number" && Number.isFinite(req.body.videoSpeed)) {
+        part.videoSpeed = Math.max(0.35, Math.min(2.5, Number(req.body.videoSpeed.toFixed(2))));
       }
 
       const settings = req.body?.settings as StudioSettings;

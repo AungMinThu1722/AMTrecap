@@ -76,10 +76,23 @@ export default function App() {
   const handleUploadVideo = async (file: File) => {
     setErrorMessage("");
     setBusyMessage(`Uploading ${file.name}...`);
-    const form = new FormData();
-    form.append("file", file);
     try {
-      const res = await fetch("/api/upload", { method: "POST", body: form });
+      let res: Response | null = null;
+      let lastErr: unknown;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          const form = new FormData();
+          form.append("file", file);
+          res = await fetch("/api/upload", { method: "POST", body: form });
+          break;
+        } catch (err) {
+          lastErr = err;
+          await new Promise((r) => setTimeout(r, 500));
+        }
+      }
+      if (!res) {
+        throw lastErr instanceof Error ? lastErr : new Error("Upload failed");
+      }
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Upload failed");
       setJob(data);
@@ -262,6 +275,22 @@ export default function App() {
     }
   };
 
+  const handleUpdatePartVideoSpeed = async (partId: number, videoSpeed: number | null) => {
+    if (!job) return;
+    setParts((prev) =>
+      prev.map((p) => (p.id === partId ? { ...p, videoSpeed } : p))
+    );
+    try {
+      await fetch(`/api/update-part/${job.jobId}/${partId}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ videoSpeed }),
+      });
+    } catch {
+      // ignore transient sync error
+    }
+  };
+
   const handleGenerateTtsPart = async (partId: number) => {
     if (!job) return;
     const part = parts.find((p) => p.id === partId);
@@ -316,6 +345,7 @@ export default function App() {
           sourceText: part.sourceText,
           translatedText: part.translatedText,
           useOriginalSound: part.useOriginalSound,
+          videoSpeed: part.videoSpeed ?? null,
         }),
       });
       const data = await res.json();
@@ -435,6 +465,7 @@ export default function App() {
             accept="video/*"
             onChange={(e) => {
               const f = e.target.files?.[0];
+              e.target.value = "";
               if (f) handleUploadVideo(f);
             }}
             className="hidden"
@@ -529,6 +560,7 @@ export default function App() {
             onAutoTranslate={handleAutoTranslate}
             onUpdatePartText={handleUpdatePartText}
             onToggleOriginalSound={handleToggleOriginalSound}
+            onUpdatePartVideoSpeed={handleUpdatePartVideoSpeed}
             onGenerateTtsPart={handleGenerateTtsPart}
             onGenerateAllTts={handleGenerateAllTts}
             onRenderPart={handleRenderPart}

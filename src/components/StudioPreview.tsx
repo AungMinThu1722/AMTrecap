@@ -94,6 +94,7 @@ export function StudioPreview({
             disabled={isBusy}
             onChange={(e) => {
               const f = e.target.files?.[0];
+              e.target.value = "";
               if (f) onUploadVideo(f);
             }}
             className="hidden"
@@ -144,6 +145,7 @@ export function StudioPreview({
             accept="video/*"
             onChange={(e) => {
               const f = e.target.files?.[0];
+              e.target.value = "";
               if (f) onUploadVideo(f);
             }}
             className="hidden"
