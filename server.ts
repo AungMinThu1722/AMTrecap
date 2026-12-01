@@ -325,6 +325,8 @@ async function startServer() {
       for (const part of job.parts) {
         if (results[part.id] !== undefined) {
           part.sourceText = results[part.id];
+          part.useOriginalSound =
+            !part.sourceText.trim() || part.sourceText.includes("(No speech");
         }
       }
 
@@ -335,7 +337,7 @@ async function startServer() {
     }
   });
 
-  // Build Copy All (+AI) prompt
+  // Build Copy All (+AI) or batch-scoped prompt (?start=1&end=50)
   app.get("/api/copy-prompt/:jobId", (req, res) => {
     const { jobId } = req.params;
     if (!isValidJobId(jobId)) {
@@ -347,7 +349,13 @@ async function startServer() {
       res.status(404).json({ error: "Job not found" });
       return;
     }
-    res.json({ prompt: buildTranslationPrompt(job.parts) });
+    const startId = req.query.start ? Number(req.query.start) : null;
+    const endId = req.query.end ? Number(req.query.end) : null;
+    const targetParts =
+      startId && endId && Number.isFinite(startId) && Number.isFinite(endId)
+        ? job.parts.filter((p) => p.id >= startId && p.id <= endId)
+        : job.parts;
+    res.json({ prompt: buildTranslationPrompt(targetParts) });
   });
 
   // Parse Paste All translated script
@@ -403,10 +411,18 @@ async function startServer() {
         return;
       }
 
-      const { parsed } = await translatePartsWithGemini(job.parts);
+      const partIds = Array.isArray(req.body?.partIds)
+        ? new Set(req.body.partIds.map(Number))
+        : null;
+      const targetParts = partIds
+        ? job.parts.filter((p) => partIds.has(p.id))
+        : job.parts;
+
+      const { parsed } = await translatePartsWithGemini(targetParts);
       for (const part of job.parts) {
         if (parsed[part.id]) {
           part.translatedText = parsed[part.id];
+          part.useOriginalSound = false;
         }
       }
       res.json({ parts: job.parts });
@@ -416,7 +432,7 @@ async function startServer() {
     }
   });
 
-  // Update a single part's script text
+  // Update a single part's script text or Original Sound toggle
   app.post("/api/update-part/:jobId/:partId", (req, res) => {
     const { jobId, partId } = req.params;
     if (!isValidJobId(jobId)) {
@@ -435,6 +451,9 @@ async function startServer() {
     }
     if (typeof req.body?.translatedText === "string") {
       part.translatedText = req.body.translatedText;
+    }
+    if (typeof req.body?.useOriginalSound === "boolean") {
+      part.useOriginalSound = req.body.useOriginalSound;
     }
     res.json({ part });
   });
@@ -461,10 +480,15 @@ async function startServer() {
       if (typeof req.body?.translatedText === "string") {
         part.translatedText = req.body.translatedText;
       }
+      if (typeof req.body?.useOriginalSound === "boolean") {
+        part.useOriginalSound = req.body.useOriginalSound;
+      }
 
       const textToSpeak = (part.translatedText || part.sourceText || "").trim();
-      if (!textToSpeak || textToSpeak.includes("(No speech")) {
-        res.status(400).json({ error: `Part #${idNum} has no spoken dialogue text to synthesize.` });
+      if (part.useOriginalSound || !textToSpeak || textToSpeak.includes("(No speech")) {
+        res.status(400).json({
+          error: `Part #${idNum} is set to Original Sound / no speech and is skipped in voiceover.`,
+        });
         return;
       }
 
@@ -529,6 +553,9 @@ async function startServer() {
       }
       if (typeof req.body?.translatedText === "string") {
         part.translatedText = req.body.translatedText;
+      }
+      if (typeof req.body?.useOriginalSound === "boolean") {
+        part.useOriginalSound = req.body.useOriginalSound;
       }
 
       const settings = req.body?.settings as StudioSettings;

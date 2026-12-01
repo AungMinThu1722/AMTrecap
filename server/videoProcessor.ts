@@ -43,6 +43,7 @@ async function runVocalSilenceDetect(
   args.push(
     "-i",
     videoPath,
+    "-vn",
     "-af",
     `highpass=f=300,lowpass=f=3200,silencedetect=noise=${noiseDb}dB:d=${minSilence}`,
     "-f",
@@ -89,6 +90,7 @@ async function getVocalBandMeanDb(videoPath: string): Promise<number> {
       [
         "-i",
         videoPath,
+        "-vn",
         "-af",
         "highpass=f=300,lowpass=f=3200,volumedetect",
         "-f",
@@ -360,7 +362,10 @@ export async function renderDubbedClip(
   const outMp4 = path.join(rendersDir, `rendered_part_${partId}.mp4`);
 
   const ttsText = (part.translatedText || part.sourceText || "").trim();
-  const hasSpeech = Boolean(ttsText) && !ttsText.includes("(No speech");
+  const hasSpeech =
+    !part.useOriginalSound &&
+    Boolean(ttsText) &&
+    !ttsText.includes("(No speech");
   const expectedKey = `${settings.voice}|${settings.speechSpeed}|${ttsText}`;
 
   let ttsDur = 0;

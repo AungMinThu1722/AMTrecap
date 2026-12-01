@@ -1,7 +1,7 @@
-import React, { useState } from "react";
+import React, { useMemo, useState } from "react";
 import {
   Play, Copy, ClipboardPaste, Sparkles, Download, CheckCircle2,
-  Loader2, Check, Film, Volume2, Layers
+  Loader2, Check, Film, Volume2, Layers, VolumeX, MessageSquareText
 } from "lucide-react";
 import type { DialoguePart, OutputResolution } from "../types/studio";
 
@@ -23,16 +23,19 @@ interface TranslationSyncViewProps {
   mergedVideo: MergedVideoInfo | null;
   onChangeResolution: (res: OutputResolution) => void;
   onTranscribe: (language: string, workers: number) => void;
-  onCopyAll: () => Promise<void>;
+  onCopyAll: (startId?: number, endId?: number) => Promise<void>;
   onPasteAll: (rawText: string) => Promise<void>;
   onAutoTranslate: () => Promise<void>;
   onUpdatePartText: (partId: number, field: "sourceText" | "translatedText", val: string) => void;
+  onToggleOriginalSound: (partId: number) => void;
   onGenerateTtsPart: (partId: number) => Promise<void>;
   onGenerateAllTts: () => Promise<void>;
   onRenderPart: (partId: number) => Promise<void>;
   onRenderAll: () => Promise<void>;
   onMergeAll: () => Promise<void>;
 }
+
+const BATCH_SIZE = 50;
 
 function formatMmSs(sec: number): string {
   const m = Math.floor(sec / 60);
@@ -56,6 +59,7 @@ export function TranslationSyncView({
   onPasteAll,
   onAutoTranslate,
   onUpdatePartText,
+  onToggleOriginalSound,
   onGenerateTtsPart,
   onGenerateAllTts,
   onRenderPart,
@@ -64,15 +68,64 @@ export function TranslationSyncView({
 }: TranslationSyncViewProps) {
   const [sourceLang, setSourceLang] = useState("zh");
   const [workers, setWorkers] = useState(3);
-  const [copied, setCopied] = useState(false);
+  const [batchIdx, setBatchIdx] = useState(0);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [pasteOpen, setPasteOpen] = useState(false);
   const [pastedRaw, setPastedRaw] = useState("");
   const [previewVideoUrl, setPreviewVideoUrl] = useState<string | null>(null);
 
-  const handleCopy = async () => {
-    await onCopyAll();
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+  const batches = useMemo(() => {
+    const list: Array<{
+      index: number;
+      shortLabel: string;
+      rangeLabel: string;
+      startId: number;
+      endId: number;
+      items: DialoguePart[];
+      readyCount: number;
+    }> = [];
+    for (let i = 0; i < parts.length; i += BATCH_SIZE) {
+      const slice = parts.slice(i, i + BATCH_SIZE);
+      const startId = slice[0]?.id ?? i + 1;
+      const endId = slice[slice.length - 1]?.id ?? i + slice.length;
+      const readyCount = slice.filter(
+        (p) => Boolean(p.translatedText.trim()) || Boolean(p.useOriginalSound)
+      ).length;
+      list.push({
+        index: list.length,
+        shortLabel: `P${list.length + 1}`,
+        rangeLabel: `${startId}–${endId}`,
+        startId,
+        endId,
+        items: slice,
+        readyCount,
+      });
+    }
+    return list;
+  }, [parts]);
+
+  const safeBatchIdx = Math.min(batchIdx, Math.max(0, batches.length - 1));
+  const activeBatch = batches[safeBatchIdx] || null;
+  const isMultiBatch = batches.length > 1;
+  const visibleParts = activeBatch ? activeBatch.items : parts;
+
+  const handleCopyBatch = async () => {
+    if (isMultiBatch && activeBatch) {
+      await onCopyAll(activeBatch.startId, activeBatch.endId);
+      setCopiedKey("batch");
+    } else {
+      await onCopyAll();
+      setCopiedKey("batch");
+    }
+    setTimeout(() => setCopiedKey(null), 2000);
+  };
+
+  const handleCopySinglePart = async (part: DialoguePart) => {
+    const range = `${formatMmSs(part.start)} - ${formatMmSs(part.end)}`;
+    const txt = `[Part ${part.id} • ${range}]\n${part.translatedText || part.sourceText || ""}`;
+    await navigator.clipboard.writeText(txt);
+    setCopiedKey(`part-${part.id}`);
+    setTimeout(() => setCopiedKey(null), 1600);
   };
 
   const handlePasteConfirm = async () => {
@@ -135,15 +188,19 @@ export function TranslationSyncView({
             <button
               type="button"
               disabled={parts.length === 0}
-              onClick={handleCopy}
+              onClick={handleCopyBatch}
               className="px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-200 flex items-center gap-1.5 whitespace-nowrap"
             >
-              {copied ? (
+              {copiedKey === "batch" ? (
                 <Check className="w-3.5 h-3.5 text-emerald-400" />
               ) : (
                 <Copy className="w-3.5 h-3.5" />
               )}
-              {copied ? "Copied Prompt" : "Copy All (+AI)"}
+              {copiedKey === "batch"
+                ? "Copied Prompt"
+                : isMultiBatch && activeBatch
+                ? `Copy ${activeBatch.shortLabel} (${activeBatch.rangeLabel})`
+                : "Copy All (+AI)"}
             </button>
 
             <button
@@ -153,7 +210,7 @@ export function TranslationSyncView({
               className="px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-200 flex items-center gap-1.5 whitespace-nowrap"
             >
               <ClipboardPaste className="w-3.5 h-3.5" />
-              Paste All
+              {isMultiBatch && activeBatch ? `Paste ${activeBatch.shortLabel}` : "Paste All"}
             </button>
 
             <button
@@ -235,6 +292,65 @@ export function TranslationSyncView({
         </div>
       </div>
 
+      {/* 50-Part Batch Tabs + Gemini/ChatGPT Instruction Strip for Long Videos */}
+      {isMultiBatch && activeBatch && (
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center gap-2">
+            {batches.map((b) => (
+              <button
+                key={b.index}
+                type="button"
+                onClick={() => setBatchIdx(b.index)}
+                className={`px-3.5 py-2 rounded-lg text-xs font-semibold border font-mono tabular-nums transition-colors flex items-center gap-2 ${
+                  safeBatchIdx === b.index
+                    ? "bg-cyan-500/15 border-cyan-400 text-cyan-200"
+                    : "bg-[#111724] border-slate-800 text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                <span>{b.shortLabel} ({b.rangeLabel})</span>
+                <span className="text-[11px] opacity-75">
+                  {b.readyCount}/{b.items.length}
+                </span>
+              </button>
+            ))}
+          </div>
+
+          <div className="bg-[#111724] border border-slate-800/80 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <div className="w-8 h-8 rounded-lg bg-cyan-500/15 border border-cyan-500/30 flex items-center justify-center shrink-0">
+                <MessageSquareText className="w-4 h-4 text-cyan-300" />
+              </div>
+              <div>
+                <div className="text-xs font-semibold text-slate-100">
+                  Ready for Gemini / ChatGPT Translation ({activeBatch.shortLabel}: Parts {activeBatch.rangeLabel})
+                </div>
+                <div className="text-[11px] text-slate-400 mt-0.5">
+                  Tap ‘Copy {activeBatch.shortLabel} ({activeBatch.rangeLabel})’, paste in Gemini or ChatGPT, then tap ‘Paste {activeBatch.shortLabel}’
+                </div>
+              </div>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={handleCopyBatch}
+                className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-200 flex items-center gap-1.5 whitespace-nowrap"
+              >
+                <Copy className="w-3.5 h-3.5" />
+                Copy {activeBatch.shortLabel} ({activeBatch.rangeLabel})
+              </button>
+              <button
+                type="button"
+                onClick={() => setPasteOpen(true)}
+                className="px-3 py-1.5 rounded-lg bg-cyan-600/20 hover:bg-cyan-600/30 border border-cyan-500/50 text-xs font-semibold text-cyan-200 flex items-center gap-1.5 whitespace-nowrap"
+              >
+                <ClipboardPaste className="w-3.5 h-3.5" />
+                Paste {activeBatch.shortLabel}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Merged Full Video Ready Bar */}
       {mergedVideo && (
         <div className="bg-emerald-950/35 border border-emerald-500/35 rounded-xl p-4 flex flex-wrap items-center justify-between gap-4">
@@ -279,31 +395,64 @@ export function TranslationSyncView({
         </div>
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          {parts.map((part) => {
+          {visibleParts.map((part) => {
             const isTtsRunning = ttsGeneratingId === part.id;
             const isRenderingThis = renderingId === part.id;
+            const isNoSpeech = part.sourceText.includes("(No speech");
+            const isOriginalSound = Boolean(part.useOriginalSound) || isNoSpeech;
+
             return (
               <div
                 key={part.id}
                 className="bg-[#111724] border border-slate-800/80 rounded-xl p-5 space-y-3.5"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 text-xs">
-                    <span className="font-semibold text-slate-100">
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <span className="px-2 py-0.5 rounded bg-indigo-600/20 border border-indigo-500/35 font-semibold text-indigo-200">
                       Part #{part.id}
                     </span>
-                    <span aria-hidden="true" className="text-slate-600">·</span>
+                    <button
+                      type="button"
+                      onClick={() => onToggleOriginalSound(part.id)}
+                      title="Toggle keeping original clip audio without voiceover"
+                      className={`px-2 py-0.5 rounded border text-[11px] font-medium flex items-center gap-1 transition-colors ${
+                        isOriginalSound
+                          ? "bg-cyan-500/15 border-cyan-500/45 text-cyan-200"
+                          : "bg-[#0B0F17] border-slate-700 text-slate-400 hover:text-slate-200"
+                      }`}
+                    >
+                      {isOriginalSound ? (
+                        <VolumeX className="w-3 h-3" />
+                      ) : (
+                        <Volume2 className="w-3 h-3" />
+                      )}
+                      {isOriginalSound ? "Original Sound" : "AI Dub"}
+                    </button>
                     <span className="font-mono tabular-nums text-slate-400">
                       {formatMmSs(part.start)} – {formatMmSs(part.end)} ({part.duration.toFixed(1)}s)
                     </span>
                   </div>
 
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-1.5">
                     <button
                       type="button"
-                      disabled={isRunningAny}
+                      onClick={() => handleCopySinglePart(part)}
+                      title="Copy this part text"
+                      className="px-2.5 py-1.5 rounded-lg bg-[#0B0F17] hover:bg-slate-800 border border-slate-700 text-xs font-medium text-slate-300 flex items-center gap-1 whitespace-nowrap"
+                    >
+                      {copiedKey === `part-${part.id}` ? (
+                        <Check className="w-3.5 h-3.5 text-emerald-400" />
+                      ) : (
+                        <Copy className="w-3.5 h-3.5" />
+                      )}
+                      Copy
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={isRunningAny || isOriginalSound}
                       onClick={() => onGenerateTtsPart(part.id)}
-                      className="px-3 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 disabled:opacity-45 text-xs font-semibold text-white flex items-center gap-1.5 whitespace-nowrap"
+                      className="px-2.5 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 disabled:opacity-40 text-xs font-semibold text-white flex items-center gap-1.5 whitespace-nowrap"
                     >
                       {isTtsRunning ? (
                         <>
@@ -313,7 +462,7 @@ export function TranslationSyncView({
                       ) : (
                         <>
                           <Volume2 className="w-3.5 h-3.5" />
-                          Generate Edge TTS
+                          Edge TTS
                         </>
                       )}
                     </button>
@@ -322,7 +471,7 @@ export function TranslationSyncView({
                       type="button"
                       disabled={isRunningAny}
                       onClick={() => onRenderPart(part.id)}
-                      className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-45 text-xs font-semibold text-white flex items-center gap-1.5 whitespace-nowrap"
+                      className="px-2.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-45 text-xs font-semibold text-white flex items-center gap-1.5 whitespace-nowrap"
                     >
                       {isRenderingThis ? (
                         <>
@@ -336,40 +485,48 @@ export function TranslationSyncView({
                   </div>
                 </div>
 
-                <div className="space-y-2.5">
-                  <div>
-                    <label className="text-[11px] text-slate-400 block mb-1">
-                      Source Dialogue
-                    </label>
-                    <textarea
-                      rows={2}
-                      value={part.sourceText}
-                      onChange={(e) =>
-                        onUpdatePartText(part.id, "sourceText", e.target.value)
-                      }
-                      placeholder="Click 'Start Transcribing' or type source text..."
-                      className="w-full bg-[#0B0F17] border border-slate-800 focus:border-slate-600 rounded-lg px-3 py-2 text-xs text-slate-200 outline-none resize-none"
-                    />
+                {isOriginalSound ? (
+                  <div className="bg-[#0B0F17] border border-slate-800 rounded-lg px-3.5 py-3 text-xs text-amber-300/95 leading-relaxed">
+                    {isNoSpeech
+                      ? "(No speech detected · Will be skipped in voiceover)"
+                      : "(Original Sound enabled · Voiceover skipped; original video audio preserved)"}
                   </div>
+                ) : (
+                  <div className="space-y-2.5">
+                    <div>
+                      <label className="text-[11px] text-slate-400 block mb-1">
+                        Source Dialogue
+                      </label>
+                      <textarea
+                        rows={2}
+                        value={part.sourceText}
+                        onChange={(e) =>
+                          onUpdatePartText(part.id, "sourceText", e.target.value)
+                        }
+                        placeholder="Click 'Start Transcribing' or type source text..."
+                        className="w-full bg-[#0B0F17] border border-slate-800 focus:border-slate-600 rounded-lg px-3 py-2 text-xs text-slate-200 outline-none resize-none"
+                      />
+                    </div>
 
-                  <div>
-                    <label className="text-[11px] text-slate-400 block mb-1">
-                      Myanmar Dubbing Script (မြန်မာစကားပြော)
-                    </label>
-                    <textarea
-                      rows={2}
-                      value={part.translatedText}
-                      onChange={(e) =>
-                        onUpdatePartText(part.id, "translatedText", e.target.value)
-                      }
-                      placeholder="မြန်မာ ဘာသာပြန် စကားပြော..."
-                      className="w-full bg-[#0B0F17] border border-slate-800 focus:border-indigo-500 rounded-lg px-3 py-2 text-sm text-slate-100 outline-none resize-none"
-                    />
+                    <div>
+                      <label className="text-[11px] text-slate-400 block mb-1">
+                        Myanmar Dubbing Script (မြန်မာစကားပြော)
+                      </label>
+                      <textarea
+                        rows={2}
+                        value={part.translatedText}
+                        onChange={(e) =>
+                          onUpdatePartText(part.id, "translatedText", e.target.value)
+                        }
+                        placeholder="မြန်မာ ဘာသာပြန် စကားပြော..."
+                        className="w-full bg-[#0B0F17] border border-slate-800 focus:border-indigo-500 rounded-lg px-3 py-2 text-sm text-slate-100 outline-none resize-none"
+                      />
+                    </div>
                   </div>
-                </div>
+                )}
 
                 {/* Edge TTS Audio Preview Row */}
-                {part.ttsUrl && (
+                {!isOriginalSound && part.ttsUrl && (
                   <div className="pt-2.5 border-t border-slate-800/80 space-y-2">
                     <div className="flex items-center justify-between text-xs">
                       <span className="text-violet-300 font-medium flex items-center gap-1.5">
@@ -395,10 +552,12 @@ export function TranslationSyncView({
                   <div className="pt-3 border-t border-slate-800/80 flex flex-wrap items-center justify-between gap-3">
                     <div className="flex items-center gap-2 text-xs text-emerald-400">
                       <CheckCircle2 className="w-4 h-4 shrink-0" />
-                      <span>Synced</span>
+                      <span>{isOriginalSound ? "Original Audio" : "Synced"}</span>
                       {part.syncInfo && (
                         <span className="text-slate-400 font-mono tabular-nums">
-                          · TTS {part.syncInfo.ttsDuration}s → Clip {part.syncInfo.finalDuration}s ({part.syncInfo.audioTempo}x)
+                          · {part.syncInfo.ttsDuration > 0
+                            ? `TTS ${part.syncInfo.ttsDuration}s → Clip ${part.syncInfo.finalDuration}s (${part.syncInfo.audioTempo}x)`
+                            : `Clip ${part.syncInfo.finalDuration}s`}
                         </span>
                       )}
                     </div>
@@ -428,13 +587,15 @@ export function TranslationSyncView({
         </div>
       )}
 
-      {/* Paste All Modal */}
+      {/* Paste All / Batch Modal */}
       {pasteOpen && (
         <div className="fixed inset-0 bg-black/75 flex items-center justify-center p-4 z-50">
           <div className="bg-[#111724] border border-slate-700 rounded-xl max-w-2xl w-full p-5 space-y-4 shadow-2xl">
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-semibold text-slate-100">
-                Paste Translated Script (From Gemini / ChatGPT)
+                {isMultiBatch && activeBatch
+                  ? `Paste Translated Script — ${activeBatch.shortLabel} (Parts ${activeBatch.rangeLabel})`
+                  : "Paste Translated Script (From Gemini / ChatGPT)"}
               </h3>
               <button
                 type="button"

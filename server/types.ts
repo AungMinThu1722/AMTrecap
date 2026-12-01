@@ -59,6 +59,7 @@ export interface DialoguePart {
   duration: number;
   sourceText: string;
   translatedText: string;
+  useOriginalSound?: boolean;
   ttsUrl: string | null;
   ttsDuration?: number;
   ttsCacheKey?: string;

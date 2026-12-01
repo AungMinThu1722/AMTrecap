@@ -31,6 +31,15 @@ export function DialogueSplitsView({
   const [maxDuration, setMaxDuration] = useState(8);
   const breathing = 0.25;
   const [playingId, setPlayingId] = useState<number | null>(null);
+  const [batchIdx, setBatchIdx] = useState(0);
+
+  const BATCH_SIZE = 50;
+  const totalBatches = Math.max(1, Math.ceil(parts.length / BATCH_SIZE));
+  const safeBatchIdx = Math.min(batchIdx, totalBatches - 1);
+  const visibleParts =
+    parts.length > BATCH_SIZE
+      ? parts.slice(safeBatchIdx * BATCH_SIZE, (safeBatchIdx + 1) * BATCH_SIZE)
+      : parts;
 
   return (
     <div className="space-y-6">
@@ -114,6 +123,34 @@ export function DialogueSplitsView({
         </div>
       </div>
 
+      {/* 50-Part Batch Tabs for Long Videos */}
+      {totalBatches > 1 && (
+        <div className="flex flex-wrap items-center gap-2">
+          {Array.from({ length: totalBatches }, (_, idx) => {
+            const slice = parts.slice(idx * BATCH_SIZE, (idx + 1) * BATCH_SIZE);
+            const firstId = slice[0]?.id ?? idx * BATCH_SIZE + 1;
+            const lastId = slice[slice.length - 1]?.id ?? (idx + 1) * BATCH_SIZE;
+            return (
+              <button
+                key={idx}
+                type="button"
+                onClick={() => {
+                  setBatchIdx(idx);
+                  setPlayingId(null);
+                }}
+                className={`px-3.5 py-2 rounded-lg text-xs font-semibold border font-mono tabular-nums transition-colors ${
+                  safeBatchIdx === idx
+                    ? "bg-cyan-500/15 border-cyan-400 text-cyan-200"
+                    : "bg-[#111724] border-slate-800 text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                P{idx + 1} ({firstId}–{lastId})
+              </button>
+            );
+          })}
+        </div>
+      )}
+
       {/* Parts Grid */}
       {parts.length === 0 ? (
         <div className="bg-[#111724] border border-slate-800/80 rounded-xl p-12 text-center space-y-3">
@@ -128,7 +165,7 @@ export function DialogueSplitsView({
         </div>
       ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          {parts.map((part) => (
+          {visibleParts.map((part) => (
             <div
               key={part.id}
               className="bg-[#111724] border border-slate-800/80 rounded-xl p-4 flex flex-col gap-3"

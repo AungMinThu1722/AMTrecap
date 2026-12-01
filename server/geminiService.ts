@@ -180,7 +180,15 @@ CRITICAL DUBBING & DIALOGUE RULES:
 [INPUT TRANSCRIPT PARTS TO TRANSLATE]
 `;
 
-  const blocks = parts.map((p) => {
+  const spokenParts = parts.filter(
+    (p) =>
+      !p.useOriginalSound &&
+      !p.sourceText?.includes("(No speech") &&
+      Boolean(p.sourceText?.trim() || p.translatedText?.trim())
+  );
+  const targetParts = spokenParts.length > 0 ? spokenParts : parts;
+
+  const blocks = targetParts.map((p) => {
     const range = `${formatMmSs(p.start)} - ${formatMmSs(p.end)}`;
     const src = p.sourceText?.trim() || "(No speech detected)";
     return `[Part ${p.id} • ${range}]\n${src}`;
@@ -252,29 +260,49 @@ export async function translatePartsWithGemini(
   parts: DialoguePart[]
 ): Promise<{ rawOutput: string; parsed: Record<number, string> }> {
   const ai = getGeminiClient();
-  const prompt = buildTranslationPrompt(parts);
-  let lastError: unknown;
+  const spokenParts = parts.filter(
+    (p) => !p.useOriginalSound && !p.sourceText?.includes("(No speech")
+  );
+  const sourceList = spokenParts.length > 0 ? spokenParts : parts;
 
-  for (const model of ["gemini-4-hydrogen", "gemini-3.1-flash-lite"]) {
-    try {
-      const response = await ai.models.generateContent({
-        model,
-        contents: prompt,
-      });
+  const chunkSize = 35;
+  const allParsed: Record<number, string> = {};
+  const rawChunks: string[] = [];
 
-      const rawOutput = (response.text ?? "").trim();
-      const parsed = parseTranslatedScript(rawOutput);
-      return { rawOutput, parsed };
-    } catch (err) {
-      lastError = err;
-      const msg = err instanceof Error ? err.message : String(err);
-      if (/API_KEY_INVALID|PERMISSION_DENIED|401|403/i.test(msg)) {
-        throw normalizeGeminiError(err);
+  for (let i = 0; i < sourceList.length; i += chunkSize) {
+    const batch = sourceList.slice(i, i + chunkSize);
+    const prompt = buildTranslationPrompt(batch);
+    let lastError: unknown;
+    let succeeded = false;
+
+    for (const model of ["gemini-4-hydrogen", "gemini-3.1-flash-lite"]) {
+      try {
+        const response = await ai.models.generateContent({
+          model,
+          contents: prompt,
+        });
+
+        const rawOutput = (response.text ?? "").trim();
+        const parsed = parseTranslatedScript(rawOutput);
+        Object.assign(allParsed, parsed);
+        rawChunks.push(rawOutput);
+        succeeded = true;
+        break;
+      } catch (err) {
+        lastError = err;
+        const msg = err instanceof Error ? err.message : String(err);
+        if (/API_KEY_INVALID|PERMISSION_DENIED|401|403/i.test(msg)) {
+          throw normalizeGeminiError(err);
+        }
       }
+    }
+
+    if (!succeeded) {
+      throw normalizeGeminiError(lastError);
     }
   }
 
-  throw normalizeGeminiError(lastError);
+  return { rawOutput: rawChunks.join("\n\n"), parsed: allParsed };
 }
 
 export async function synthesizeGeminiTts(

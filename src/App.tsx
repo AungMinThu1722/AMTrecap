@@ -182,10 +182,14 @@ export default function App() {
     }
   };
 
-  const handleCopyAll = async () => {
+  const handleCopyAll = async (startId?: number, endId?: number) => {
     if (!job) return;
     setErrorMessage("");
-    const res = await fetch(`/api/copy-prompt/${job.jobId}`);
+    const query =
+      startId !== undefined && endId !== undefined
+        ? `?start=${startId}&end=${endId}`
+        : "";
+    const res = await fetch(`/api/copy-prompt/${job.jobId}${query}`);
     const data = await res.json();
     if (!res.ok) {
       setErrorMessage(data.error || "Failed to generate prompt");
@@ -239,6 +243,25 @@ export default function App() {
     );
   };
 
+  const handleToggleOriginalSound = async (partId: number) => {
+    if (!job) return;
+    const target = parts.find((p) => p.id === partId);
+    if (!target) return;
+    const nextVal = !target.useOriginalSound;
+    setParts((prev) =>
+      prev.map((p) => (p.id === partId ? { ...p, useOriginalSound: nextVal } : p))
+    );
+    try {
+      await fetch(`/api/update-part/${job.jobId}/${partId}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ useOriginalSound: nextVal }),
+      });
+    } catch {
+      // ignore transient sync error
+    }
+  };
+
   const handleGenerateTtsPart = async (partId: number) => {
     if (!job) return;
     const part = parts.find((p) => p.id === partId);
@@ -254,6 +277,7 @@ export default function App() {
           speed: settings.speechSpeed,
           sourceText: part.sourceText,
           translatedText: part.translatedText,
+          useOriginalSound: part.useOriginalSound,
         }),
       });
       const data = await res.json();
@@ -270,7 +294,8 @@ export default function App() {
 
   const handleGenerateAllTts = async () => {
     for (const p of parts) {
-      if ((p.translatedText || p.sourceText || "").trim()) {
+      const text = (p.translatedText || p.sourceText || "").trim();
+      if (!p.useOriginalSound && text && !text.includes("(No speech")) {
         await handleGenerateTtsPart(p.id);
       }
     }
@@ -290,6 +315,7 @@ export default function App() {
           settings,
           sourceText: part.sourceText,
           translatedText: part.translatedText,
+          useOriginalSound: part.useOriginalSound,
         }),
       });
       const data = await res.json();
@@ -502,6 +528,7 @@ export default function App() {
             onPasteAll={handlePasteAll}
             onAutoTranslate={handleAutoTranslate}
             onUpdatePartText={handleUpdatePartText}
+            onToggleOriginalSound={handleToggleOriginalSound}
             onGenerateTtsPart={handleGenerateTtsPart}
             onGenerateAllTts={handleGenerateAllTts}
             onRenderPart={handleRenderPart}
