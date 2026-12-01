@@ -3,7 +3,12 @@ import {
   Scissors, Volume2, Type, Image as ImageIcon, ShieldCheck,
   Sliders, Loader2, Play
 } from "lucide-react";
-import type { AspectRatioKey, StudioSettings, VoiceOption } from "../types/studio";
+import type {
+  AspectRatioKey,
+  OutputResolution,
+  StudioSettings,
+  VoiceOption,
+} from "../types/studio";
 
 interface SettingsSidebarProps {
   settings: StudioSettings;
@@ -21,6 +26,7 @@ interface SettingsSidebarProps {
 }
 
 const RATIOS: AspectRatioKey[] = ["9:16", "3:4", "16:9", "1:1", "4:5", "original"];
+const RESOLUTIONS: OutputResolution[] = ["480p", "720p", "1080p"];
 const TEXT_COLORS = ["#FFFFFF", "#FDE047", "#38BDF8", "#F472B6", "#4ADE80", "#FB923C"];
 const STROKE_COLORS = ["#000000", "#1E293B", "#4F46E5", "#DC2626", "#FFFFFF"];
 
@@ -99,6 +105,27 @@ export function SettingsSidebar({
         {section === "canvas" && (
           <div className="space-y-5">
             <div>
+              <div className="flex items-center justify-between mb-2">
+                <span className="text-xs font-medium text-slate-300">Output Resolution</span>
+                <span className="text-[11px] text-slate-500">Pick before split / render</span>
+              </div>
+              <div className="grid grid-cols-3 gap-2 mb-4">
+                {RESOLUTIONS.map((resOpt) => (
+                  <button
+                    key={resOpt}
+                    type="button"
+                    onClick={() => onUpdateSetting("resolution", resOpt)}
+                    className={`py-2 rounded-lg text-xs font-medium border transition-colors whitespace-nowrap font-mono ${
+                      settings.resolution === resOpt
+                        ? "bg-indigo-600 border-indigo-500 text-white"
+                        : "bg-[#0B0F17] border-slate-800 text-slate-300 hover:border-slate-700"
+                    }`}
+                  >
+                    {resOpt}
+                  </button>
+                ))}
+              </div>
+
               <div className="flex items-center justify-between mb-2">
                 <span className="text-xs font-medium text-slate-300">Aspect Ratio</span>
                 <div className="flex items-center gap-1 bg-[#0B0F17] p-0.5 rounded-md border border-slate-800">
@@ -827,32 +854,113 @@ export function SettingsSidebar({
 
             <div className="border-t border-slate-800/80 pt-4 flex items-center justify-between">
               <div>
-                <div className="text-sm font-medium text-slate-200">Fair Use Zoom Pan</div>
-                <div className="text-xs text-slate-400">Applies subtle focal zoom crop</div>
+                <div className="text-sm font-medium text-slate-200">Enable Fair Use Freeze Frame</div>
+                <div className="text-xs text-slate-400">
+                  Pauses frame &amp; zooms in ONLY on the frozen frame
+                </div>
               </div>
               <input
                 type="checkbox"
                 checked={settings.enableFreezeFrame}
                 onChange={(e) => onUpdateSetting("enableFreezeFrame", e.target.checked)}
-                className="w-4 h-4 accent-indigo-500"
+                className="w-4 h-4 accent-indigo-500 cursor-pointer"
               />
             </div>
 
             {settings.enableFreezeFrame && (
-              <div>
-                <div className="flex justify-between text-slate-400 mb-1">
-                  <span>Zoom Power</span>
-                  <span className="font-mono tabular-nums text-slate-200">{settings.zoomPower.toFixed(2)}x</span>
+              <div className="space-y-3.5 bg-[#0B0F17] border border-slate-800/90 rounded-lg p-3.5">
+                <div>
+                  <div className="flex justify-between items-center text-slate-400 mb-1.5">
+                    <span>Freeze Interval (Every N sec)</span>
+                    <span className="font-mono tabular-nums text-slate-200">{settings.freezeInterval}s</span>
+                  </div>
+                  <div className="grid grid-cols-3 gap-1.5 mb-2">
+                    {[4, 6, 10].map((sec) => (
+                      <button
+                        key={sec}
+                        type="button"
+                        onClick={() => onUpdateSetting("freezeInterval", sec)}
+                        className={`py-1 rounded text-[11px] font-mono border transition-colors ${
+                          settings.freezeInterval === sec
+                            ? "bg-indigo-600 border-indigo-500 text-white"
+                            : "bg-[#111724] border-slate-800 text-slate-300 hover:border-slate-700"
+                        }`}
+                      >
+                        {sec}s
+                      </button>
+                    ))}
+                  </div>
+                  <input
+                    type="range"
+                    min={3}
+                    max={12}
+                    step={1}
+                    value={settings.freezeInterval}
+                    onChange={(e) => onUpdateSetting("freezeInterval", Number(e.target.value))}
+                    className="w-full"
+                  />
                 </div>
-                <input
-                  type="range"
-                  min={1.05}
-                  max={1.45}
-                  step={0.05}
-                  value={settings.zoomPower}
-                  onChange={(e) => onUpdateSetting("zoomPower", Number(e.target.value))}
-                  className="w-full"
-                />
+
+                <div>
+                  <div className="flex justify-between items-center text-slate-400 mb-1.5">
+                    <span>Freeze Duration (Pause &amp; Zoom)</span>
+                    <span className="font-mono tabular-nums text-slate-200">{settings.freezeDuration}s</span>
+                  </div>
+                  <div className="grid grid-cols-3 gap-1.5 mb-2">
+                    {[1, 2, 3].map((dur) => (
+                      <button
+                        key={dur}
+                        type="button"
+                        onClick={() => onUpdateSetting("freezeDuration", dur)}
+                        className={`py-1 rounded text-[11px] font-mono border transition-colors ${
+                          settings.freezeDuration === dur
+                            ? "bg-indigo-600 border-indigo-500 text-white"
+                            : "bg-[#111724] border-slate-800 text-slate-300 hover:border-slate-700"
+                        }`}
+                      >
+                        {dur}s
+                      </button>
+                    ))}
+                  </div>
+                  <input
+                    type="range"
+                    min={0.5}
+                    max={4}
+                    step={0.5}
+                    value={settings.freezeDuration}
+                    onChange={(e) => onUpdateSetting("freezeDuration", Number(e.target.value))}
+                    className="w-full"
+                  />
+                </div>
+
+                <div>
+                  <div className="flex justify-between text-slate-400 mb-1">
+                    <span>Freeze Zoom-In Power</span>
+                    <span className="font-mono tabular-nums text-slate-200">{settings.zoomPower.toFixed(2)}x</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={1.05}
+                    max={1.5}
+                    step={0.05}
+                    value={settings.zoomPower}
+                    onChange={(e) => onUpdateSetting("zoomPower", Number(e.target.value))}
+                    className="w-full"
+                  />
+                </div>
+
+                <div className="flex items-center justify-between pt-1 border-t border-slate-800/80">
+                  <div>
+                    <div className="text-xs font-medium text-slate-200">Random Focal Point</div>
+                    <div className="text-[11px] text-slate-500">Varies zoom anchor per frozen frame</div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(settings.randomZoom)}
+                    onChange={(e) => onUpdateSetting("randomZoom", e.target.checked)}
+                    className="w-4 h-4 accent-indigo-500 cursor-pointer"
+                  />
+                </div>
               </div>
             )}
 

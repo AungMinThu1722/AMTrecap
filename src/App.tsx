@@ -466,7 +466,9 @@ export default function App() {
           <DialogueSplitsView
             job={job}
             parts={parts}
+            resolution={settings.resolution}
             isBusy={Boolean(busyMessage)}
+            onChangeResolution={(res) => updateSetting("resolution", res)}
             onRerunSplit={handleSplit}
             onProceedNext={() => setActiveTab("sync")}
           />
@@ -477,11 +479,13 @@ export default function App() {
             parts={parts}
             selectedVoiceName={selectedVoiceName}
             speechSpeed={settings.speechSpeed}
+            resolution={settings.resolution}
             isBusy={Boolean(busyMessage)}
             ttsGeneratingId={ttsGeneratingId}
             renderingId={renderingId}
             isMerging={isMerging}
             mergedVideo={mergedVideo}
+            onChangeResolution={(res) => updateSetting("resolution", res)}
             onTranscribe={handleTranscribe}
             onCopyAll={handleCopyAll}
             onPasteAll={handlePasteAll}

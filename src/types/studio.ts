@@ -1,7 +1,9 @@
 export type AspectRatioKey = "9:16" | "3:4" | "16:9" | "1:1" | "4:5" | "original";
+export type OutputResolution = "480p" | "720p" | "1080p";
 
 export interface StudioSettings {
   aspectRatio: AspectRatioKey;
+  resolution: OutputResolution;
   fitMode: "fit" | "fill";
   enableBlur: boolean;
   blurStyle: "box" | "filmstrip";
@@ -36,6 +38,7 @@ export interface StudioSettings {
   freezeInterval: number;
   freezeDuration: number;
   zoomPower: number;
+  randomZoom: boolean;
   logoSize: number;
   logoShape: "original" | "circle" | "square";
   logoX: number;
@@ -51,6 +54,7 @@ export interface StudioSettings {
 
 export const DEFAULT_SETTINGS: StudioSettings = {
   aspectRatio: "9:16",
+  resolution: "1080p",
   fitMode: "fit",
   enableBlur: true,
   blurStyle: "box",
@@ -83,8 +87,9 @@ export const DEFAULT_SETTINGS: StudioSettings = {
   borderGap: 14,
   enableFreezeFrame: false,
   freezeInterval: 6,
-  freezeDuration: 2,
-  zoomPower: 1.15,
+  freezeDuration: 1,
+  zoomPower: 1.25,
+  randomZoom: false,
   logoSize: 16,
   logoShape: "circle",
   logoX: 78,

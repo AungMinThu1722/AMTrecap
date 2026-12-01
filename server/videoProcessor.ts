@@ -5,16 +5,22 @@ import path from "path";
 import { getMediaInfo, generateTtsAudio } from "./ttsEngine.ts";
 import { createAssSubtitle, createWatermarkAss } from "./subtitleGen.ts";
 import { transcribeAudioChunk } from "./geminiService.ts";
-import type { AspectRatioKey, DialoguePart, StudioSettings } from "./types.ts";
+import type { AspectRatioKey, DialoguePart, OutputResolution, StudioSettings } from "./types.ts";
 
 const execFileAsync = promisify(execFile);
 
-const ASPECT_MAP: Record<Exclude<AspectRatioKey, "original">, [number, number]> = {
-  "9:16": [1080, 1920],
-  "3:4": [1080, 1440],
-  "16:9": [1920, 1080],
-  "1:1": [1080, 1080],
-  "4:5": [1080, 1350],
+const RESOLUTION_SHORT_SIDE: Record<OutputResolution, number> = {
+  "480p": 480,
+  "720p": 720,
+  "1080p": 1080,
+};
+
+const ASPECT_RATIO_FRAC: Record<Exclude<AspectRatioKey, "original">, [number, number]> = {
+  "9:16": [9, 16],
+  "3:4": [3, 4],
+  "16:9": [16, 9],
+  "1:1": [1, 1],
+  "4:5": [4, 5],
 };
 
 function ensureEven(n: number): number {
@@ -420,13 +426,26 @@ export async function renderDubbedClip(
     ]);
   }
 
-  // Output Resolution
+  // Output Resolution (480p / 720p / 1080p)
+  const targetShort = RESOLUTION_SHORT_SIDE[settings.resolution || "1080p"] || 1080;
   let outW = ensureEven(sourceWidth);
   let outH = ensureEven(sourceHeight);
   if (settings.aspectRatio !== "original") {
-    const dims = ASPECT_MAP[settings.aspectRatio];
-    outW = dims[0];
-    outH = dims[1];
+    const [rw, rh] = ASPECT_RATIO_FRAC[settings.aspectRatio];
+    if (rw <= rh) {
+      outW = ensureEven(targetShort);
+      outH = ensureEven((targetShort * rh) / rw);
+    } else {
+      outH = ensureEven(targetShort);
+      outW = ensureEven((targetShort * rw) / rh);
+    }
+  } else {
+    const minSrc = Math.max(1, Math.min(sourceWidth, sourceHeight));
+    if (minSrc > targetShort) {
+      const ratio = targetShort / minSrc;
+      outW = ensureEven(sourceWidth * ratio);
+      outH = ensureEven(sourceHeight * ratio);
+    }
   }
 
   // Generate Dynamic Auto-Scaled or Manual .ass Myanmar Subtitle
@@ -489,15 +508,6 @@ export async function renderDubbedClip(
     );
   }
 
-  // Fair Use periodic subtle zoom pan
-  if (settings.enableFreezeFrame && settings.zoomPower > 1.01) {
-    const z = settings.zoomPower.toFixed(2);
-    vFilters.push(
-      `scale=iw*${z}:ih*${z}`,
-      `crop=${outW}:${outH}:(iw-${outW})/2:(ih-${outH})/2`
-    );
-  }
-
   const filterParts: string[] = [`[0:v]${vFilters.join(",")}[base]`];
   let currentLabel = "base";
 
@@ -538,6 +548,89 @@ export async function renderDubbedClip(
     );
     filterParts.push(`[main_v2][lblurred]overlay=${lbx}:${lby}[after_lblur]`);
     currentLabel = "after_lblur";
+  }
+
+  // Fair Use Freeze Frame: pause every freezeInterval (4/6/10s) for freezeDuration (1/2/3s)
+  // and apply zoom-in ONLY on the frozen frame (beneath Border, Logo, Watermark & Subtitles)
+  if (settings.enableFreezeFrame) {
+    const interval = Math.max(2.0, Number(settings.freezeInterval || 6));
+    const fDur = Math.max(0.5, Math.min(4.0, Number(settings.freezeDuration || 1)));
+    const zoomDelta = Math.max(0.02, Math.min(0.6, (settings.zoomPower || 1.25) - 1));
+
+    type FreezeSeg =
+      | { type: "play"; srcStart: number; srcEnd: number }
+      | { type: "freeze"; frameAt: number; dur: number; fx: number; fy: number };
+
+    const specs: FreezeSeg[] = [];
+    let srcCursor = 0;
+    let outElapsed = 0;
+    let freezeIdx = 0;
+
+    while (outElapsed + interval + 0.35 < finalDur && freezeIdx < 8) {
+      const playEnd = srcCursor + interval;
+      if (playEnd >= finalDur - 0.15) break;
+      specs.push({ type: "play", srcStart: srcCursor, srcEnd: playEnd });
+      srcCursor = playEnd;
+      outElapsed += interval;
+
+      const thisFreeze = Math.min(fDur, Math.max(0.5, finalDur - outElapsed - 0.15));
+      const anchors = [
+        [0.5, 0.45],
+        [0.42, 0.38],
+        [0.58, 0.38],
+        [0.5, 0.52],
+      ];
+      const [fx, fy] = settings.randomZoom
+        ? anchors[freezeIdx % anchors.length]
+        : [0.5, 0.5];
+
+      specs.push({
+        type: "freeze",
+        frameAt: Math.max(0, srcCursor - 0.04),
+        dur: thisFreeze,
+        fx,
+        fy,
+      });
+      outElapsed += thisFreeze;
+      freezeIdx++;
+    }
+
+    const remaining = finalDur - outElapsed;
+    if (specs.length > 0 && remaining > 0.08) {
+      specs.push({
+        type: "play",
+        srcStart: srcCursor,
+        srcEnd: Math.min(finalDur, srcCursor + remaining),
+      });
+    }
+
+    if (specs.length >= 2) {
+      const splitLabels = specs.map((_, i) => `[fz_in_${i}]`).join("");
+      filterParts.push(
+        `[${currentLabel}]fps=30,setsar=1,split=${specs.length}${splitLabels}`
+      );
+      const outLabels: string[] = [];
+
+      specs.forEach((seg, i) => {
+        if (seg.type === "play") {
+          filterParts.push(
+            `[fz_in_${i}]trim=start=${seg.srcStart.toFixed(3)}:end=${seg.srcEnd.toFixed(3)},setpts=PTS-STARTPTS[fz_out_${i}]`
+          );
+        } else {
+          const frames = Math.max(15, Math.round(seg.dur * 30));
+          const frameEnd = (seg.frameAt + 0.12).toFixed(3);
+          filterParts.push(
+            `[fz_in_${i}]trim=start=${seg.frameAt.toFixed(3)}:end=${frameEnd},select=eq(n\\,0),setpts=PTS-STARTPTS,zoompan=z='1+${zoomDelta.toFixed(3)}*min(1\\,on/${frames})':x='(iw-iw/zoom)*${seg.fx}':y='(ih-ih/zoom)*${seg.fy}':d=${frames}:s=${outW}x${outH}:fps=30,setpts=PTS-STARTPTS[fz_out_${i}]`
+          );
+        }
+        outLabels.push(`[fz_out_${i}]`);
+      });
+
+      filterParts.push(
+        `${outLabels.join("")}concat=n=${specs.length}:v=1:a=0[after_freeze]`
+      );
+      currentLabel = "after_freeze";
+    }
   }
 
   // Video Border Frame (manual thickness, separation gap & color)

@@ -1,11 +1,13 @@
 import React, { useState } from "react";
 import { RotateCw, Play, ArrowRight, Loader2 } from "lucide-react";
-import type { DialoguePart, VideoJobInfo } from "../types/studio";
+import type { DialoguePart, OutputResolution, VideoJobInfo } from "../types/studio";
 
 interface DialogueSplitsViewProps {
   job: VideoJobInfo;
   parts: DialoguePart[];
+  resolution: OutputResolution;
   isBusy: boolean;
+  onChangeResolution: (res: OutputResolution) => void;
   onRerunSplit: (minSilence: number, maxDuration: number, breathing: number) => void;
   onProceedNext: () => void;
 }
@@ -19,7 +21,9 @@ function formatMmSs(sec: number): string {
 export function DialogueSplitsView({
   job,
   parts,
+  resolution,
   isBusy,
+  onChangeResolution,
   onRerunSplit,
   onProceedNext,
 }: DialogueSplitsViewProps) {
@@ -42,6 +46,19 @@ export function DialogueSplitsView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex items-center gap-2 text-xs text-slate-300 bg-[#0B0F17] border border-slate-800 rounded-lg px-3 py-1.5">
+            <span>Res</span>
+            <select
+              value={resolution}
+              onChange={(e) => onChangeResolution(e.target.value as OutputResolution)}
+              className="bg-transparent text-slate-100 font-mono outline-none"
+            >
+              <option value="480p" className="bg-slate-900">480p</option>
+              <option value="720p" className="bg-slate-900">720p</option>
+              <option value="1080p" className="bg-slate-900">1080p</option>
+            </select>
+          </div>
+
           <div className="flex items-center gap-2 text-xs text-slate-300 bg-[#0B0F17] border border-slate-800 rounded-lg px-3 py-1.5">
             <span>Pause &gt;</span>
             <select

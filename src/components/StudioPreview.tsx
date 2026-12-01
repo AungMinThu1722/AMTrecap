@@ -134,6 +134,8 @@ export function StudioPreview({
           </span>
           <span aria-hidden="true">·</span>
           <span className="font-mono tabular-nums">{job.duration}s</span>
+          <span aria-hidden="true">·</span>
+          <span className="font-mono tabular-nums text-indigo-300">{settings.resolution}</span>
         </div>
         <label className="text-xs font-medium text-indigo-400 hover:text-indigo-300 cursor-pointer whitespace-nowrap shrink-0">
           Replace Video
@@ -167,11 +169,6 @@ export function StudioPreview({
             className={`w-full h-full ${
               settings.fitMode === "fill" ? "object-cover" : "object-contain"
             } ${settings.mirrorVideo ? "-scale-x-100" : ""}`}
-            style={
-              settings.enableFreezeFrame
-                ? { transform: `${settings.mirrorVideo ? "scaleX(-1) " : ""}scale(${settings.zoomPower})` }
-                : undefined
-            }
           />
 
           {/* Inset Video Border Frame Preview */}
@@ -284,7 +281,11 @@ export function StudioPreview({
                     color: settings.textColor,
                     fontSize: `${previewFontSize}px`,
                     fontFamily: settings.fontName,
-                    textShadow: `0 0 ${settings.strokeWidth * 1.5}px ${settings.strokeColor}, 0 1px 2px rgba(0,0,0,0.9)`,
+                    WebkitTextStroke:
+                      settings.strokeWidth > 0
+                        ? `${(settings.strokeWidth * 0.7).toFixed(1)}px ${settings.strokeColor}`
+                        : "0px transparent",
+                    paintOrder: "stroke fill",
                     backgroundColor:
                       settings.boxOpacity > 0
                         ? `rgba(0,0,0,${settings.boxOpacity / 100})`
@@ -306,7 +307,11 @@ export function StudioPreview({
                   color: settings.textColor,
                   fontSize: `${previewFontSize}px`,
                   fontFamily: settings.fontName,
-                  textShadow: `0 0 ${settings.strokeWidth * 1.5}px ${settings.strokeColor}`,
+                  WebkitTextStroke:
+                    settings.strokeWidth > 0
+                      ? `${(settings.strokeWidth * 0.7).toFixed(1)}px ${settings.strokeColor}`
+                      : "0px transparent",
+                  paintOrder: "stroke fill",
                   backgroundColor:
                     settings.boxOpacity > 0
                       ? `rgba(0,0,0,${settings.boxOpacity / 100})`

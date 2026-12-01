@@ -250,20 +250,34 @@ export function createAssSubtitle(opts: AssSubtitleOptions): void {
 
   const primaryCol = hexToAssColor(opts.textColor, 0);
   const outlineCol = hexToAssColor(opts.strokeColor, 0);
+  const hasBox = opts.boxOpacity > 0;
   const bgAlpha = Math.round((1 - Math.max(0, Math.min(100, opts.boxOpacity)) / 100) * 255);
-  const backCol = hexToAssColor("#000000", bgAlpha);
-  const borderStyle = opts.boxOpacity > 0 ? 3 : 1;
+  const boxBackCol = hexToAssColor("#000000", bgAlpha);
+  const scaleFactor = opts.videoWidth / 1080;
+  const outlinePx = Math.max(0, Math.min(12, opts.strokeWidth)) * scaleFactor;
+  const boxPadPx = Math.max(8, Math.round(14 * scaleFactor));
 
   const dialogueLines: string[] = [];
   let cursor = 0;
   for (let i = 0; i < cues.length; i++) {
     const share = (weights[i] / totalWeight) * totalDur;
     const endTime = i === cues.length - 1 ? totalDur : Math.min(totalDur, cursor + share);
+    const tStart = formatAssTime(cursor);
+    const tEnd = formatAssTime(endTime);
+    if (hasBox) {
+      dialogueLines.push(
+        `Dialogue: 0,${tStart},${tEnd},Box,,0,0,0,,{\\pos(${centerX},${centerY})}${wrappedCues[i]}`
+      );
+    }
     dialogueLines.push(
-      `Dialogue: 0,${formatAssTime(cursor)},${formatAssTime(endTime)},Default,,0,0,0,,{\\pos(${centerX},${centerY})}${wrappedCues[i]}`
+      `Dialogue: 1,${tStart},${tEnd},Default,,0,0,0,,{\\pos(${centerX},${centerY})}${wrappedCues[i]}`
     );
     cursor = endTime;
   }
+
+  const boxStyleLine = hasBox
+    ? `\nStyle: Box,${opts.fontName},${unifiedFontSize},&HFF000000,&HFF000000,${boxBackCol},${boxBackCol},1,0,0,0,100,100,0,0,3,${boxPadPx},0,5,10,10,10,1`
+    : "";
 
   const content = `[Script Info]
 ScriptType: v4.00+
@@ -273,8 +287,8 @@ WrapStyle: 0
 ScaledBorderAndShadow: yes
 
 [V4+ Styles]
-Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Default,${opts.fontName},${unifiedFontSize},${primaryCol},&H000000FF,${outlineCol},${backCol},1,0,0,0,100,100,0,0,${borderStyle},${opts.strokeWidth.toFixed(1)},1,5,10,10,10,1
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding${boxStyleLine}
+Style: Default,${opts.fontName},${unifiedFontSize},${primaryCol},&H000000FF,${outlineCol},&HFF000000,1,0,0,0,100,100,0,0,1,${outlinePx.toFixed(1)},0,5,10,10,10,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text

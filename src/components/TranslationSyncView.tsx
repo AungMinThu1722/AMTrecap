@@ -3,7 +3,7 @@ import {
   Play, Copy, ClipboardPaste, Sparkles, Download, CheckCircle2,
   Loader2, Check, Film, Volume2, Layers
 } from "lucide-react";
-import type { DialoguePart } from "../types/studio";
+import type { DialoguePart, OutputResolution } from "../types/studio";
 
 interface MergedVideoInfo {
   url: string;
@@ -15,11 +15,13 @@ interface TranslationSyncViewProps {
   parts: DialoguePart[];
   selectedVoiceName: string;
   speechSpeed: number;
+  resolution: OutputResolution;
   isBusy: boolean;
   ttsGeneratingId: number | null;
   renderingId: number | null;
   isMerging: boolean;
   mergedVideo: MergedVideoInfo | null;
+  onChangeResolution: (res: OutputResolution) => void;
   onTranscribe: (language: string, workers: number) => void;
   onCopyAll: () => Promise<void>;
   onPasteAll: (rawText: string) => Promise<void>;
@@ -42,11 +44,13 @@ export function TranslationSyncView({
   parts,
   selectedVoiceName,
   speechSpeed,
+  resolution,
   isBusy,
   ttsGeneratingId,
   renderingId,
   isMerging,
   mergedVideo,
+  onChangeResolution,
   onTranscribe,
   onCopyAll,
   onPasteAll,
@@ -166,10 +170,25 @@ export function TranslationSyncView({
 
         {/* Dedicated Edge TTS & Render Pipeline Bar */}
         <div className="pt-3 border-t border-slate-800/80 flex flex-wrap items-center justify-between gap-3">
-          <div className="text-xs text-slate-400">
-            Voiceover Engine: <span className="text-slate-200 font-medium">{selectedVoiceName}</span>
-            <span className="mx-1.5" aria-hidden="true">·</span>
-            <span className="font-mono tabular-nums">{speechSpeed.toFixed(2)}x</span>
+          <div className="flex flex-wrap items-center gap-3 text-xs text-slate-400">
+            <div>
+              Voiceover Engine: <span className="text-slate-200 font-medium">{selectedVoiceName}</span>
+              <span className="mx-1.5" aria-hidden="true">·</span>
+              <span className="font-mono tabular-nums">{speechSpeed.toFixed(2)}x</span>
+            </div>
+            <div className="flex items-center gap-1.5 bg-[#0B0F17] border border-slate-800 rounded-lg px-2.5 py-1 text-slate-300">
+              <span>Output</span>
+              <select
+                value={resolution}
+                disabled={isRunningAny}
+                onChange={(e) => onChangeResolution(e.target.value as OutputResolution)}
+                className="bg-transparent text-slate-100 font-mono outline-none"
+              >
+                <option value="480p" className="bg-slate-900">480p</option>
+                <option value="720p" className="bg-slate-900">720p</option>
+                <option value="1080p" className="bg-slate-900">1080p</option>
+              </select>
+            </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
