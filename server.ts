@@ -199,6 +199,29 @@ async function startServer() {
     }
   });
 
+  // Delete a job and clean up all its workspace files (video, audio, rendered clips, merged MP4)
+  app.delete("/api/job/:jobId", (req, res) => {
+    try {
+      const { jobId } = req.params;
+      if (!isValidJobId(jobId)) {
+        res.status(400).json({ error: "Invalid job ID" });
+        return;
+      }
+
+      const job = JOBS.get(jobId);
+      const jobDir = job?.jobDir || resolveConfinedPath(WORKSPACE_DIR, jobId);
+      if (fs.existsSync(jobDir)) {
+        fs.rmSync(jobDir, { recursive: true, force: true });
+      }
+      JOBS.delete(jobId);
+
+      res.json({ ok: true, deletedJobId: jobId });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to delete job workspace";
+      res.status(500).json({ error: msg });
+    }
+  });
+
   // Upload optional channel logo or background music
   app.post(
     "/api/upload-asset/:jobId/:type",

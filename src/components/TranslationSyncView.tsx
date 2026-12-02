@@ -2,7 +2,7 @@ import React, { useMemo, useState } from "react";
 import {
   Play, Copy, ClipboardPaste, Sparkles, Download, CheckCircle2,
   Loader2, Check, Film, Volume2, Layers, VolumeX, MessageSquareText,
-  Square, RotateCcw, AlertTriangle
+  Square, RotateCcw, AlertTriangle, Home
 } from "lucide-react";
 import type { DialoguePart, OutputResolution } from "../types/studio";
 import type { ActiveProcess } from "../App";
@@ -48,6 +48,7 @@ interface TranslationSyncViewProps {
   onRetryFailedRenders: () => Promise<void>;
   onMergeAll: () => Promise<void>;
   onStopProcess: () => void;
+  onReturnHome: () => void;
 }
 
 const BATCH_SIZE = 50;
@@ -89,6 +90,7 @@ export function TranslationSyncView({
   onRetryFailedRenders,
   onMergeAll,
   onStopProcess,
+  onReturnHome,
 }: TranslationSyncViewProps) {
   const [sourceLang, setSourceLang] = useState("zh");
   const [provider, setProvider] = useState<"auto" | "assemblyai" | "gemini">("auto");
@@ -496,7 +498,7 @@ export function TranslationSyncView({
             </div>
           </div>
 
-          <div className="flex items-center gap-2.5">
+          <div className="flex flex-wrap items-center gap-2.5">
             <button
               type="button"
               onClick={() => setPreviewVideoUrl(mergedVideo.url)}
@@ -512,6 +514,15 @@ export function TranslationSyncView({
               <Download className="w-3.5 h-3.5" />
               Download Full MP4
             </a>
+            <button
+              type="button"
+              onClick={onReturnHome}
+              title="Clean up completed project files and return to Home screen"
+              className="px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-indigo-600 border border-slate-700 hover:border-indigo-500 text-xs font-semibold text-slate-100 flex items-center gap-1.5 whitespace-nowrap transition-colors"
+            >
+              <Home className="w-3.5 h-3.5" />
+              Return Home
+            </button>
           </div>
         </div>
       )}
