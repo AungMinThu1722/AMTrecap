@@ -21,8 +21,14 @@ interface TranslationSyncViewProps {
   renderingId: number | null;
   isMerging: boolean;
   mergedVideo: MergedVideoInfo | null;
+  geminiConfigured: boolean;
+  assemblyConfigured: boolean;
   onChangeResolution: (res: OutputResolution) => void;
-  onTranscribe: (language: string, workers: number) => void;
+  onTranscribe: (
+    language: string,
+    workers: number,
+    provider: "auto" | "assemblyai" | "gemini"
+  ) => void;
   onCopyAll: (startId?: number, endId?: number) => Promise<void>;
   onPasteAll: (rawText: string) => Promise<void>;
   onAutoTranslate: () => Promise<void>;
@@ -54,6 +60,8 @@ export function TranslationSyncView({
   renderingId,
   isMerging,
   mergedVideo,
+  geminiConfigured,
+  assemblyConfigured,
   onChangeResolution,
   onTranscribe,
   onCopyAll,
@@ -69,6 +77,7 @@ export function TranslationSyncView({
   onMergeAll,
 }: TranslationSyncViewProps) {
   const [sourceLang, setSourceLang] = useState("zh");
+  const [provider, setProvider] = useState<"auto" | "assemblyai" | "gemini">("auto");
   const [workers, setWorkers] = useState(3);
   const [batchIdx, setBatchIdx] = useState(0);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -158,31 +167,57 @@ export function TranslationSyncView({
               <option value="my">Source: Myanmar</option>
             </select>
 
-            <div className="flex items-center gap-1 p-1 bg-[#0B0F17] border border-slate-800 rounded-lg text-xs">
-              {[1, 2, 3, 4].map((w) => (
-                <button
-                  key={w}
-                  type="button"
-                  onClick={() => setWorkers(w)}
-                  className={`px-2.5 py-1 rounded font-mono tabular-nums transition-colors ${
-                    workers === w
-                      ? "bg-indigo-600 text-white"
-                      : "text-slate-400 hover:text-slate-200"
-                  }`}
-                >
-                  {w}W
-                </button>
-              ))}
-            </div>
+            <select
+              value={provider}
+              onChange={(e) =>
+                setProvider(e.target.value as "auto" | "assemblyai" | "gemini")
+              }
+              className="bg-[#0B0F17] border border-slate-800 rounded-lg px-3 py-2 text-xs text-slate-200 outline-none"
+            >
+              <option value="auto">
+                Engine: Auto ({assemblyConfigured ? "AssemblyAI" : "Gemini"})
+              </option>
+              <option value="assemblyai">
+                AssemblyAI (Long-Form{assemblyConfigured ? "" : " · Key Needed"})
+              </option>
+              <option value="gemini">
+                Gemini Parallel ({geminiConfigured ? "Ready" : "Key Needed"})
+              </option>
+            </select>
+
+            {!(
+              provider === "assemblyai" ||
+              (provider === "auto" && assemblyConfigured)
+            ) && (
+              <div className="flex items-center gap-1 p-1 bg-[#0B0F17] border border-slate-800 rounded-lg text-xs">
+                {[1, 2, 3, 4].map((w) => (
+                  <button
+                    key={w}
+                    type="button"
+                    onClick={() => setWorkers(w)}
+                    className={`px-2.5 py-1 rounded font-mono tabular-nums transition-colors ${
+                      workers === w
+                        ? "bg-indigo-600 text-white"
+                        : "text-slate-400 hover:text-slate-200"
+                    }`}
+                  >
+                    {w}W
+                  </button>
+                ))}
+              </div>
+            )}
 
             <button
               type="button"
               disabled={isRunningAny || parts.length === 0}
-              onClick={() => onTranscribe(sourceLang, workers)}
+              onClick={() => onTranscribe(sourceLang, workers, provider)}
               className="px-4 py-2 rounded-lg bg-cyan-600 hover:bg-cyan-500 disabled:opacity-40 text-xs font-semibold text-white flex items-center gap-1.5 whitespace-nowrap"
             >
               <Play className="w-3.5 h-3.5" />
-              Start Transcribing ({workers} Workers)
+              {provider === "assemblyai" ||
+              (provider === "auto" && assemblyConfigured)
+                ? "Start Transcribing (AssemblyAI)"
+                : `Start Transcribing (${workers} Workers)`}
             </button>
           </div>
 

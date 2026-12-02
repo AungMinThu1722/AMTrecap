@@ -22,6 +22,10 @@ import {
   translatePartsWithGemini,
 } from "./server/geminiService.ts";
 import {
+  isAssemblyConfigured,
+  transcribeVideoWithAssemblyAI,
+} from "./server/assemblyService.ts";
+import {
   detectDialogueSplits,
   generateSampleChineseVideo,
   mergeRenderedClips,
@@ -63,9 +67,11 @@ async function startServer() {
   app.get("/api/config-status", async (_req, res) => {
     const key = process.env.GEMINI_API_KEY?.trim();
     const geminiConfigured = Boolean(key && key !== "MY_GEMINI_API_KEY");
+    const assemblyConfigured = isAssemblyConfigured();
     const ffmpegAvailable = await checkFfmpegAvailable();
     res.json({
       geminiConfigured,
+      assemblyConfigured,
       ffmpegAvailable,
       ffmpegHint: ffmpegAvailable ? undefined : FFMPEG_INSTALL_HINT,
     });
@@ -296,7 +302,7 @@ async function startServer() {
     }
   });
 
-  // Parallel transcription via Gemini 3.5 Transcribe
+  // Transcription via AssemblyAI (1-pass full audio) or Gemini parallel workers
   app.post("/api/transcribe/:jobId", async (req, res) => {
     try {
       const { jobId } = req.params;
@@ -312,15 +318,57 @@ async function startServer() {
 
       const language = String(req.body?.language || "zh");
       const workers = Math.max(1, Math.min(4, Number(req.body?.workers || 3)));
+      const requestedProvider = String(req.body?.provider || "auto").toLowerCase();
       const tmpWavDir = resolveConfinedPath(job.jobDir, "tmp_wav");
 
-      const results = await transcribePartsParallel(
-        job.parts,
-        job.videoPath,
-        tmpWavDir,
-        language,
-        workers
-      );
+      const geminiKey = process.env.GEMINI_API_KEY?.trim();
+      const geminiConfigured = Boolean(geminiKey && geminiKey !== "MY_GEMINI_API_KEY");
+      const assemblyConfigured = isAssemblyConfigured();
+
+      let providerUsed: "assemblyai" | "gemini";
+      if (requestedProvider === "assemblyai") {
+        providerUsed = "assemblyai";
+      } else if (requestedProvider === "gemini") {
+        providerUsed = "gemini";
+      } else {
+        providerUsed = assemblyConfigured ? "assemblyai" : "gemini";
+      }
+
+      let results: Record<number, string>;
+      if (providerUsed === "assemblyai") {
+        try {
+          results = await transcribeVideoWithAssemblyAI(
+            job.parts,
+            job.videoPath,
+            tmpWavDir,
+            language
+          );
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          const isAuthErr = /API key|401|403|Settings > Secrets/i.test(msg);
+          if (requestedProvider === "auto" && geminiConfigured && !isAuthErr) {
+            console.warn("[transcribe] AssemblyAI fallback to Gemini:", msg);
+            providerUsed = "gemini";
+            results = await transcribePartsParallel(
+              job.parts,
+              job.videoPath,
+              tmpWavDir,
+              language,
+              workers
+            );
+          } else {
+            throw err;
+          }
+        }
+      } else {
+        results = await transcribePartsParallel(
+          job.parts,
+          job.videoPath,
+          tmpWavDir,
+          language,
+          workers
+        );
+      }
 
       for (const part of job.parts) {
         if (results[part.id] !== undefined) {
@@ -330,7 +378,7 @@ async function startServer() {
         }
       }
 
-      res.json({ parts: job.parts });
+      res.json({ parts: job.parts, providerUsed });
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Transcription failed";
       res.status(500).json({ error: msg });

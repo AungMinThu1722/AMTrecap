@@ -28,6 +28,10 @@ export default function App() {
   const [ttsGeneratingId, setTtsGeneratingId] = useState<number | null>(null);
   const [renderingId, setRenderingId] = useState<number | null>(null);
   const [isMerging, setIsMerging] = useState(false);
+  const [configStatus, setConfigStatus] = useState<{
+    geminiConfigured: boolean;
+    assemblyConfigured: boolean;
+  }>({ geminiConfigured: true, assemblyConfigured: false });
   const [mergedVideo, setMergedVideo] = useState<{
     url: string;
     duration: number;
@@ -47,6 +51,10 @@ export default function App() {
       .then((r) => r.json())
       .then((d) => {
         if (!d) return;
+        setConfigStatus({
+          geminiConfigured: Boolean(d.geminiConfigured),
+          assemblyConfigured: Boolean(d.assemblyConfigured),
+        });
         const warnings: string[] = [];
         if (d.ffmpegAvailable === false) {
           warnings.push(
@@ -54,9 +62,9 @@ export default function App() {
               "FFmpeg/ffprobe is missing. Run `pkg install ffmpeg` (Termux) or `sudo apt install -y ffmpeg` (Ubuntu/Debian), then restart the server."
           );
         }
-        if (d.geminiConfigured === false) {
+        if (d.geminiConfigured === false && d.assemblyConfigured === false) {
           warnings.push(
-            "GEMINI_API_KEY is not configured. On Linux/Termux, add GEMINI_API_KEY=\"your_key\" to a .env file (cp .env.example .env) and restart the server, or add it in AI Studio Settings > Secrets."
+            "No transcription API key is configured. On Linux/Termux, add ASSEMBLYAI_API_KEY or GEMINI_API_KEY in .env (cp .env.example .env) and restart the server, or configure them in AI Studio Settings > Secrets."
           );
         }
         if (warnings.length > 0) {
@@ -175,15 +183,26 @@ export default function App() {
     }
   };
 
-  const handleTranscribe = async (language: string, workers: number) => {
+  const handleTranscribe = async (
+    language: string,
+    workers: number,
+    provider: "auto" | "assemblyai" | "gemini" = "auto"
+  ) => {
     if (!job) return;
     setErrorMessage("");
-    setBusyMessage(`Transcribing ${parts.length} dialogue parts using ${workers} parallel workers...`);
+    const useAssembly =
+      provider === "assemblyai" ||
+      (provider === "auto" && configStatus.assemblyConfigured);
+    setBusyMessage(
+      useAssembly
+        ? `Transcribing full video audio via AssemblyAI across ${parts.length} dialogue parts...`
+        : `Transcribing ${parts.length} dialogue parts using ${workers} parallel Gemini workers...`
+    );
     try {
       const res = await fetch(`/api/transcribe/${job.jobId}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ language, workers }),
+        body: JSON.stringify({ language, workers, provider }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Transcription failed");
@@ -553,6 +572,8 @@ export default function App() {
             renderingId={renderingId}
             isMerging={isMerging}
             mergedVideo={mergedVideo}
+            geminiConfigured={configStatus.geminiConfigured}
+            assemblyConfigured={configStatus.assemblyConfigured}
             onChangeResolution={(res) => updateSetting("resolution", res)}
             onTranscribe={handleTranscribe}
             onCopyAll={handleCopyAll}
