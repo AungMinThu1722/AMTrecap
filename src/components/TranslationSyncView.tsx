@@ -1,9 +1,11 @@
 import React, { useMemo, useState } from "react";
 import {
   Play, Copy, ClipboardPaste, Sparkles, Download, CheckCircle2,
-  Loader2, Check, Film, Volume2, Layers, VolumeX, MessageSquareText
+  Loader2, Check, Film, Volume2, Layers, VolumeX, MessageSquareText,
+  Square, RotateCcw, AlertTriangle
 } from "lucide-react";
 import type { DialoguePart, OutputResolution } from "../types/studio";
+import type { ActiveProcess } from "../App";
 
 interface MergedVideoInfo {
   url: string;
@@ -17,9 +19,12 @@ interface TranslationSyncViewProps {
   speechSpeed: number;
   resolution: OutputResolution;
   isBusy: boolean;
+  activeProcess: ActiveProcess;
   ttsGeneratingId: number | null;
   renderingId: number | null;
   isMerging: boolean;
+  failedTtsMap: Record<number, string>;
+  failedRenderMap: Record<number, string>;
   mergedVideo: MergedVideoInfo | null;
   geminiConfigured: boolean;
   assemblyConfigured: boolean;
@@ -37,9 +42,12 @@ interface TranslationSyncViewProps {
   onUpdatePartVideoSpeed: (partId: number, speed: number | null) => void;
   onGenerateTtsPart: (partId: number) => Promise<void>;
   onGenerateAllTts: () => Promise<void>;
+  onRetryFailedTts: () => Promise<void>;
   onRenderPart: (partId: number) => Promise<void>;
   onRenderAll: () => Promise<void>;
+  onRetryFailedRenders: () => Promise<void>;
   onMergeAll: () => Promise<void>;
+  onStopProcess: () => void;
 }
 
 const BATCH_SIZE = 50;
@@ -56,9 +64,12 @@ export function TranslationSyncView({
   speechSpeed,
   resolution,
   isBusy,
+  activeProcess,
   ttsGeneratingId,
   renderingId,
   isMerging,
+  failedTtsMap,
+  failedRenderMap,
   mergedVideo,
   geminiConfigured,
   assemblyConfigured,
@@ -72,9 +83,12 @@ export function TranslationSyncView({
   onUpdatePartVideoSpeed,
   onGenerateTtsPart,
   onGenerateAllTts,
+  onRetryFailedTts,
   onRenderPart,
   onRenderAll,
+  onRetryFailedRenders,
   onMergeAll,
+  onStopProcess,
 }: TranslationSyncViewProps) {
   const [sourceLang, setSourceLang] = useState("zh");
   const [provider, setProvider] = useState<"auto" | "assemblyai" | "gemini">("auto");
@@ -147,7 +161,10 @@ export function TranslationSyncView({
   };
 
   const renderedCount = parts.filter((p) => Boolean(p.renderedUrl)).length;
-  const isRunningAny = isBusy || ttsGeneratingId !== null || renderingId !== null || isMerging;
+  const failedTtsCount = Object.keys(failedTtsMap).length;
+  const failedRenderCount = Object.keys(failedRenderMap).length;
+  const isRunningAny =
+    isBusy || activeProcess !== null || ttsGeneratingId !== null || renderingId !== null || isMerging;
 
   return (
     <div className="space-y-6">
@@ -207,18 +224,29 @@ export function TranslationSyncView({
               </div>
             )}
 
-            <button
-              type="button"
-              disabled={isRunningAny || parts.length === 0}
-              onClick={() => onTranscribe(sourceLang, workers, provider)}
-              className="px-4 py-2 rounded-lg bg-cyan-600 hover:bg-cyan-500 disabled:opacity-40 text-xs font-semibold text-white flex items-center gap-1.5 whitespace-nowrap"
-            >
-              <Play className="w-3.5 h-3.5" />
-              {provider === "assemblyai" ||
-              (provider === "auto" && assemblyConfigured)
-                ? "Start Transcribing (AssemblyAI)"
-                : `Start Transcribing (${workers} Workers)`}
-            </button>
+            {activeProcess === "transcribe" ? (
+              <button
+                type="button"
+                onClick={onStopProcess}
+                className="px-4 py-2 rounded-lg bg-red-600 hover:bg-red-500 text-xs font-semibold text-white flex items-center gap-1.5 whitespace-nowrap"
+              >
+                <Square className="w-3.5 h-3.5 fill-current" />
+                Stop Transcribing
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={isRunningAny || parts.length === 0}
+                onClick={() => onTranscribe(sourceLang, workers, provider)}
+                className="px-4 py-2 rounded-lg bg-cyan-600 hover:bg-cyan-500 disabled:opacity-40 text-xs font-semibold text-white flex items-center gap-1.5 whitespace-nowrap"
+              >
+                <Play className="w-3.5 h-3.5" />
+                {provider === "assemblyai" ||
+                (provider === "auto" && assemblyConfigured)
+                  ? "Start Transcribing (AssemblyAI)"
+                  : `Start Transcribing (${workers} Workers)`}
+              </button>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -250,15 +278,26 @@ export function TranslationSyncView({
               {isMultiBatch && activeBatch ? `Paste ${activeBatch.shortLabel}` : "Paste All"}
             </button>
 
-            <button
-              type="button"
-              disabled={isRunningAny || parts.length === 0}
-              onClick={onAutoTranslate}
-              className="px-3.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-xs font-semibold text-white flex items-center gap-1.5 whitespace-nowrap"
-            >
-              <Sparkles className="w-3.5 h-3.5" />
-              Auto-Translate (Myanmar)
-            </button>
+            {activeProcess === "translate" ? (
+              <button
+                type="button"
+                onClick={onStopProcess}
+                className="px-3.5 py-2 rounded-lg bg-red-600 hover:bg-red-500 text-xs font-semibold text-white flex items-center gap-1.5 whitespace-nowrap"
+              >
+                <Square className="w-3.5 h-3.5 fill-current" />
+                Stop Translate
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={isRunningAny || parts.length === 0}
+                onClick={onAutoTranslate}
+                className="px-3.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-xs font-semibold text-white flex items-center gap-1.5 whitespace-nowrap"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                Auto-Translate (Myanmar)
+              </button>
+            )}
           </div>
         </div>
 
@@ -286,45 +325,92 @@ export function TranslationSyncView({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              disabled={isRunningAny || parts.length === 0}
-              onClick={onGenerateAllTts}
-              className="px-4 py-2 rounded-lg bg-violet-600 hover:bg-violet-500 disabled:opacity-40 text-xs font-semibold text-white flex items-center gap-1.5 whitespace-nowrap"
-            >
-              {ttsGeneratingId !== null ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : (
+            {activeProcess === "tts_all" ? (
+              <button
+                type="button"
+                onClick={onStopProcess}
+                className="px-4 py-2 rounded-lg bg-red-600 hover:bg-red-500 text-xs font-semibold text-white flex items-center gap-1.5 whitespace-nowrap"
+              >
+                <Square className="w-3.5 h-3.5 fill-current" />
+                Stop TTS
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={isRunningAny || parts.length === 0}
+                onClick={onGenerateAllTts}
+                className="px-4 py-2 rounded-lg bg-violet-600 hover:bg-violet-500 disabled:opacity-40 text-xs font-semibold text-white flex items-center gap-1.5 whitespace-nowrap"
+              >
                 <Volume2 className="w-3.5 h-3.5" />
-              )}
-              Generate Edge TTS (All)
-            </button>
+                Generate Edge TTS (All)
+              </button>
+            )}
 
-            <button
-              type="button"
-              disabled={isRunningAny || parts.length === 0}
-              onClick={onRenderAll}
-              className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-xs font-semibold text-white flex items-center gap-1.5 whitespace-nowrap"
-            >
-              <Film className="w-3.5 h-3.5" />
-              Render All Clips
-            </button>
+            {failedTtsCount > 0 && activeProcess !== "tts_all" && (
+              <button
+                type="button"
+                disabled={isRunningAny}
+                onClick={onRetryFailedTts}
+                className="px-3.5 py-2 rounded-lg bg-rose-600/90 hover:bg-rose-500 disabled:opacity-40 text-xs font-semibold text-white flex items-center gap-1.5 whitespace-nowrap"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                Retry Failed TTS ({failedTtsCount})
+              </button>
+            )}
 
-            <button
-              type="button"
-              disabled={isRunningAny || renderedCount === 0}
-              onClick={onMergeAll}
-              className="px-4 py-2 rounded-lg bg-amber-600 hover:bg-amber-500 disabled:opacity-40 text-xs font-semibold text-white flex items-center gap-1.5 whitespace-nowrap"
-            >
-              {isMerging ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : (
+            {activeProcess === "render_all" ? (
+              <button
+                type="button"
+                onClick={onStopProcess}
+                className="px-4 py-2 rounded-lg bg-red-600 hover:bg-red-500 text-xs font-semibold text-white flex items-center gap-1.5 whitespace-nowrap"
+              >
+                <Square className="w-3.5 h-3.5 fill-current" />
+                Stop Render
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={isRunningAny || parts.length === 0}
+                onClick={onRenderAll}
+                className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-xs font-semibold text-white flex items-center gap-1.5 whitespace-nowrap"
+              >
+                <Film className="w-3.5 h-3.5" />
+                Render All Clips
+              </button>
+            )}
+
+            {failedRenderCount > 0 && activeProcess !== "render_all" && (
+              <button
+                type="button"
+                disabled={isRunningAny}
+                onClick={onRetryFailedRenders}
+                className="px-3.5 py-2 rounded-lg bg-orange-600 hover:bg-orange-500 disabled:opacity-40 text-xs font-semibold text-white flex items-center gap-1.5 whitespace-nowrap"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                Retry Failed Clips ({failedRenderCount})
+              </button>
+            )}
+
+            {isMerging ? (
+              <button
+                type="button"
+                onClick={onStopProcess}
+                className="px-4 py-2 rounded-lg bg-red-600 hover:bg-red-500 text-xs font-semibold text-white flex items-center gap-1.5 whitespace-nowrap"
+              >
+                <Square className="w-3.5 h-3.5 fill-current" />
+                Stop Merge
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={isRunningAny || renderedCount === 0}
+                onClick={onMergeAll}
+                className="px-4 py-2 rounded-lg bg-amber-600 hover:bg-amber-500 disabled:opacity-40 text-xs font-semibold text-white flex items-center gap-1.5 whitespace-nowrap"
+              >
                 <Layers className="w-3.5 h-3.5" />
-              )}
-              {isMerging
-                ? "Merging Clips..."
-                : `Merge All Clips${renderedCount > 0 ? ` (${renderedCount})` : ""}`}
-            </button>
+                {`Merge All Clips${renderedCount > 0 ? ` (${renderedCount})` : ""}`}
+              </button>
+            )}
           </div>
         </div>
       </div>
@@ -485,40 +571,46 @@ export function TranslationSyncView({
                       Copy
                     </button>
 
-                    <button
-                      type="button"
-                      disabled={isRunningAny || isOriginalSound}
-                      onClick={() => onGenerateTtsPart(part.id)}
-                      className="px-2.5 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 disabled:opacity-40 text-xs font-semibold text-white flex items-center gap-1.5 whitespace-nowrap"
-                    >
-                      {isTtsRunning ? (
-                        <>
-                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                          Edge TTS...
-                        </>
-                      ) : (
-                        <>
-                          <Volume2 className="w-3.5 h-3.5" />
-                          Edge TTS
-                        </>
-                      )}
-                    </button>
+                    {isTtsRunning ? (
+                      <button
+                        type="button"
+                        onClick={onStopProcess}
+                        className="px-2.5 py-1.5 rounded-lg bg-red-600 hover:bg-red-500 text-xs font-semibold text-white flex items-center gap-1.5 whitespace-nowrap"
+                      >
+                        <Square className="w-3 h-3 fill-current" />
+                        Stop TTS
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={isRunningAny || isOriginalSound}
+                        onClick={() => onGenerateTtsPart(part.id)}
+                        className="px-2.5 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 disabled:opacity-40 text-xs font-semibold text-white flex items-center gap-1.5 whitespace-nowrap"
+                      >
+                        <Volume2 className="w-3.5 h-3.5" />
+                        Edge TTS
+                      </button>
+                    )}
 
-                    <button
-                      type="button"
-                      disabled={isRunningAny}
-                      onClick={() => onRenderPart(part.id)}
-                      className="px-2.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-45 text-xs font-semibold text-white flex items-center gap-1.5 whitespace-nowrap"
-                    >
-                      {isRenderingThis ? (
-                        <>
-                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                          Rendering...
-                        </>
-                      ) : (
-                        <>Render Clip</>
-                      )}
-                    </button>
+                    {isRenderingThis ? (
+                      <button
+                        type="button"
+                        onClick={onStopProcess}
+                        className="px-2.5 py-1.5 rounded-lg bg-red-600 hover:bg-red-500 text-xs font-semibold text-white flex items-center gap-1.5 whitespace-nowrap"
+                      >
+                        <Square className="w-3 h-3 fill-current" />
+                        Stop Render
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={isRunningAny}
+                        onClick={() => onRenderPart(part.id)}
+                        className="px-2.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-45 text-xs font-semibold text-white flex items-center gap-1.5 whitespace-nowrap"
+                      >
+                        Render Clip
+                      </button>
+                    )}
                   </div>
                 </div>
 
@@ -633,6 +725,46 @@ export function TranslationSyncView({
                     </div>
                   );
                 })()}
+
+                {/* Failed TTS / Render Warning + Individual Manual Retry */}
+                {(failedTtsMap[part.id] || failedRenderMap[part.id]) && (
+                  <div className="pt-2.5 border-t border-rose-500/30 space-y-2">
+                    {failedTtsMap[part.id] && (
+                      <div className="bg-rose-950/50 border border-rose-500/35 rounded-lg px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <div className="flex items-center gap-2 text-rose-200 min-w-0">
+                          <AlertTriangle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                          <span className="truncate">TTS failed: {failedTtsMap[part.id]}</span>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={isRunningAny}
+                          onClick={() => onGenerateTtsPart(part.id)}
+                          className="px-2.5 py-1 rounded bg-rose-600 hover:bg-rose-500 disabled:opacity-40 text-white font-semibold flex items-center gap-1 whitespace-nowrap"
+                        >
+                          <RotateCcw className="w-3 h-3" />
+                          Retry TTS
+                        </button>
+                      </div>
+                    )}
+                    {failedRenderMap[part.id] && (
+                      <div className="bg-orange-950/50 border border-orange-500/35 rounded-lg px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <div className="flex items-center gap-2 text-orange-200 min-w-0">
+                          <AlertTriangle className="w-3.5 h-3.5 text-orange-400 shrink-0" />
+                          <span className="truncate">Render failed: {failedRenderMap[part.id]}</span>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={isRunningAny}
+                          onClick={() => onRenderPart(part.id)}
+                          className="px-2.5 py-1 rounded bg-orange-600 hover:bg-orange-500 disabled:opacity-40 text-white font-semibold flex items-center gap-1 whitespace-nowrap"
+                        >
+                          <RotateCcw className="w-3 h-3" />
+                          Retry Render
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 {/* Edge TTS Audio Preview Row */}
                 {!isOriginalSound && part.ttsUrl && (

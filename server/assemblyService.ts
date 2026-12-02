@@ -202,7 +202,8 @@ export async function transcribeVideoWithAssemblyAI(
   parts: DialoguePart[],
   videoPath: string,
   workDir: string,
-  sourceLanguage = "zh"
+  sourceLanguage = "zh",
+  signal?: AbortSignal
 ): Promise<Record<number, string>> {
   const apiKey = getAssemblyApiKey();
   if (!apiKey) {
@@ -236,6 +237,10 @@ export async function transcribeVideoWithAssemblyAI(
       throw formatFfmpegError(ffErr);
     }
 
+    if (signal?.aborted) {
+      throw new Error("Transcription cancelled by user.");
+    }
+
     const audioBuffer = fs.readFileSync(fullAudioPath);
 
     // 2. Upload audio binary once to AssemblyAI
@@ -246,6 +251,7 @@ export async function transcribeVideoWithAssemblyAI(
         "content-type": "application/octet-stream",
       },
       body: audioBuffer,
+      signal,
     });
 
     const uploadText = await uploadRes.text();
@@ -271,10 +277,17 @@ export async function transcribeVideoWithAssemblyAI(
     // 4. Poll until completed (up to ~15 minutes for extra-long videos)
     const maxAttempts = 450;
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      if (signal?.aborted) {
+        throw new Error("Transcription cancelled by user.");
+      }
       await new Promise((r) => setTimeout(r, attempt < 3 ? 1000 : 2000));
+      if (signal?.aborted) {
+        throw new Error("Transcription cancelled by user.");
+      }
 
       const pollRes = await fetch(`${ASSEMBLYAI_BASE_URL}/transcript/${transcriptId}`, {
         headers: { authorization: apiKey },
+        signal,
       });
       const pollText = await pollRes.text();
       if (!pollRes.ok) {

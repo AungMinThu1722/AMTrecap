@@ -1,7 +1,7 @@
 import React, { useState } from "react";
 import {
   Scissors, Volume2, Type, Image as ImageIcon, ShieldCheck,
-  Sliders, Loader2, Play
+  Sliders, Loader2, Play, Square
 } from "lucide-react";
 import type {
   AspectRatioKey,
@@ -23,6 +23,7 @@ interface SettingsSidebarProps {
   onUploadBgm: (file: File) => void;
   bgmFilename: string | null;
   onProceedSplit: () => void;
+  onStopProcess?: () => void;
 }
 
 const RATIOS: AspectRatioKey[] = ["9:16", "3:4", "16:9", "1:1", "4:5", "original"];
@@ -42,6 +43,7 @@ export function SettingsSidebar({
   onUploadBgm,
   bgmFilename,
   onProceedSplit,
+  onStopProcess,
 }: SettingsSidebarProps) {
   const [section, setSection] = useState<SectionTab>("canvas");
   const [blurTab, setBlurTab] = useState<"main" | "logo">("main");
@@ -1057,20 +1059,32 @@ export function SettingsSidebar({
         )}
       </div>
 
-      {/* Primary CTA */}
-      <button
-        type="button"
-        disabled={!hasJob || isBusy}
-        onClick={onProceedSplit}
-        className="w-full py-3 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-sm font-semibold text-white flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
-      >
-        {isBusy ? (
-          <Loader2 className="w-4 h-4 animate-spin" />
-        ) : (
-          <Scissors className="w-4 h-4" />
+      {/* Primary CTA + Stop when running */}
+      <div className="flex items-center gap-2">
+        <button
+          type="button"
+          disabled={!hasJob || isBusy}
+          onClick={onProceedSplit}
+          className="flex-1 py-3 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-sm font-semibold text-white flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
+        >
+          {isBusy ? (
+            <Loader2 className="w-4 h-4 animate-spin" />
+          ) : (
+            <Scissors className="w-4 h-4" />
+          )}
+          {isBusy ? "Processing..." : "Auto-Detect Silence & Split Clips"}
+        </button>
+        {isBusy && onStopProcess && (
+          <button
+            type="button"
+            onClick={onStopProcess}
+            className="py-3 px-4 rounded-xl bg-red-600 hover:bg-red-500 text-sm font-semibold text-white flex items-center gap-1.5 whitespace-nowrap"
+          >
+            <Square className="w-3.5 h-3.5 fill-current" />
+            Stop
+          </button>
         )}
-        Auto-Detect Silence &amp; Split Clips
-      </button>
+      </div>
     </aside>
   );
 }

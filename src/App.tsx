@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Loader2, AlertCircle, X } from "lucide-react";
+import { Loader2, AlertCircle, X, Square } from "lucide-react";
 import {
   DEFAULT_SETTINGS,
   type DialoguePart,
@@ -13,6 +13,17 @@ import { DialogueSplitsView } from "./components/DialogueSplitsView";
 import { TranslationSyncView } from "./components/TranslationSyncView";
 
 type WorkflowTab = "studio" | "splits" | "sync";
+export type ActiveProcess =
+  | "upload"
+  | "split"
+  | "transcribe"
+  | "translate"
+  | "tts_all"
+  | "tts_part"
+  | "render_all"
+  | "render_part"
+  | "merge"
+  | null;
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<WorkflowTab>("studio");
@@ -23,11 +34,14 @@ export default function App() {
   const [logoUrl, setLogoUrl] = useState<string | null>(null);
   const [bgmFilename, setBgmFilename] = useState<string | null>(null);
 
+  const [activeProcess, setActiveProcess] = useState<ActiveProcess>(null);
   const [busyMessage, setBusyMessage] = useState<string>("");
   const [errorMessage, setErrorMessage] = useState<string>("");
   const [ttsGeneratingId, setTtsGeneratingId] = useState<number | null>(null);
   const [renderingId, setRenderingId] = useState<number | null>(null);
   const [isMerging, setIsMerging] = useState(false);
+  const [failedTtsMap, setFailedTtsMap] = useState<Record<number, string>>({});
+  const [failedRenderMap, setFailedRenderMap] = useState<Record<number, string>>({});
   const [configStatus, setConfigStatus] = useState<{
     geminiConfigured: boolean;
     assemblyConfigured: boolean;
@@ -38,6 +52,8 @@ export default function App() {
     clipCount: number;
   } | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const cancelBatchRef = useRef<boolean>(false);
 
   useEffect(() => {
     fetch("/api/voices")
@@ -81,8 +97,60 @@ export default function App() {
     setSettings((prev) => ({ ...prev, [key]: value }));
   };
 
+  const runCancellableFetch = async (
+    url: string,
+    init: RequestInit,
+    timeoutMs: number,
+    timeoutLabel: string
+  ): Promise<Response> => {
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+    let timedOut = false;
+    const timer = window.setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, timeoutMs);
+
+    try {
+      const res = await fetch(url, {
+        ...init,
+        signal: controller.signal,
+      });
+      return res;
+    } catch (err) {
+      if (timedOut) {
+        throw new Error(`${timeoutLabel} timed out after ${Math.round(timeoutMs / 1000)}s`);
+      }
+      if (controller.signal.aborted || (err instanceof DOMException && err.name === "AbortError")) {
+        const stopErr = new Error("Process stopped by user.");
+        stopErr.name = "UserCancelledError";
+        throw stopErr;
+      }
+      throw err;
+    } finally {
+      window.clearTimeout(timer);
+      if (abortControllerRef.current === controller) {
+        abortControllerRef.current = null;
+      }
+    }
+  };
+
+  const handleStopProcess = () => {
+    cancelBatchRef.current = true;
+    abortControllerRef.current?.abort();
+    abortControllerRef.current = null;
+    setActiveProcess(null);
+    setBusyMessage("");
+    setTtsGeneratingId(null);
+    setRenderingId(null);
+    setIsMerging(false);
+    setErrorMessage("Process stopped manually. You can retry or continue from the remaining parts.");
+  };
+
   const handleUploadVideo = async (file: File) => {
     setErrorMessage("");
+    cancelBatchRef.current = false;
+    setActiveProcess("upload");
     setBusyMessage(`Uploading ${file.name}...`);
     try {
       let res: Response | null = null;
@@ -91,9 +159,15 @@ export default function App() {
         try {
           const form = new FormData();
           form.append("file", file);
-          res = await fetch("/api/upload", { method: "POST", body: form });
+          res = await runCancellableFetch(
+            "/api/upload",
+            { method: "POST", body: form },
+            300000,
+            "Video upload"
+          );
           break;
         } catch (err) {
+          if (err instanceof Error && err.name === "UserCancelledError") throw err;
           lastErr = err;
           await new Promise((r) => setTimeout(r, 500));
         }
@@ -105,33 +179,50 @@ export default function App() {
       if (!res.ok) throw new Error(data.error || "Upload failed");
       setJob(data);
       setParts([]);
+      setFailedTtsMap({});
+      setFailedRenderMap({});
       setMergedVideo(null);
       setLogoUrl(null);
       setBgmFilename(null);
       setActiveTab("studio");
     } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : "Upload failed");
+      if (!(err instanceof Error && err.name === "UserCancelledError")) {
+        setErrorMessage(err instanceof Error ? err.message : "Upload failed");
+      }
     } finally {
+      setActiveProcess(null);
       setBusyMessage("");
     }
   };
 
   const handleLoadSampleVideo = async () => {
     setErrorMessage("");
+    cancelBatchRef.current = false;
+    setActiveProcess("upload");
     setBusyMessage("Generating 14s Chinese dialogue sample clip...");
     try {
-      const res = await fetch("/api/sample-video", { method: "POST" });
+      const res = await runCancellableFetch(
+        "/api/sample-video",
+        { method: "POST" },
+        60000,
+        "Sample video generation"
+      );
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Failed to create sample clip");
       setJob(data);
       setParts([]);
+      setFailedTtsMap({});
+      setFailedRenderMap({});
       setMergedVideo(null);
       setLogoUrl(null);
       setBgmFilename(null);
       setActiveTab("studio");
     } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : "Failed to load sample");
+      if (!(err instanceof Error && err.name === "UserCancelledError")) {
+        setErrorMessage(err instanceof Error ? err.message : "Failed to load sample");
+      }
     } finally {
+      setActiveProcess(null);
       setBusyMessage("");
     }
   };
@@ -139,14 +230,17 @@ export default function App() {
   const handleUploadAsset = async (type: "logo" | "bgm", file: File) => {
     if (!job) return;
     setErrorMessage("");
+    setActiveProcess("upload");
     setBusyMessage(`Uploading ${type === "logo" ? "channel logo" : "background music"}...`);
     const form = new FormData();
     form.append("file", file);
     try {
-      const res = await fetch(`/api/upload-asset/${job.jobId}/${type}`, {
-        method: "POST",
-        body: form,
-      });
+      const res = await runCancellableFetch(
+        `/api/upload-asset/${job.jobId}/${type}`,
+        { method: "POST", body: form },
+        60000,
+        "Asset upload"
+      );
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Asset upload failed");
       if (type === "logo") {
@@ -155,8 +249,11 @@ export default function App() {
         setBgmFilename(data.filename);
       }
     } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : "Asset upload failed");
+      if (!(err instanceof Error && err.name === "UserCancelledError")) {
+        setErrorMessage(err instanceof Error ? err.message : "Asset upload failed");
+      }
     } finally {
+      setActiveProcess(null);
       setBusyMessage("");
     }
   };
@@ -164,21 +261,33 @@ export default function App() {
   const handleSplit = async (minSilence = 0.5, maxDuration = 8.0, breathing = 0.25) => {
     if (!job) return;
     setErrorMessage("");
+    cancelBatchRef.current = false;
+    setActiveProcess("split");
     setBusyMessage("Analyzing speech audio & splitting dialogue cues...");
     try {
-      const res = await fetch(`/api/split/${job.jobId}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ minSilence, maxDuration, breathing }),
-      });
+      const res = await runCancellableFetch(
+        `/api/split/${job.jobId}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ minSilence, maxDuration, breathing }),
+        },
+        300000,
+        "Dialogue split detection"
+      );
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Split failed");
       setParts(data.parts || []);
+      setFailedTtsMap({});
+      setFailedRenderMap({});
       setMergedVideo(null);
       setActiveTab("splits");
     } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : "Split failed");
+      if (!(err instanceof Error && err.name === "UserCancelledError")) {
+        setErrorMessage(err instanceof Error ? err.message : "Split failed");
+      }
     } finally {
+      setActiveProcess(null);
       setBusyMessage("");
     }
   };
@@ -190,6 +299,8 @@ export default function App() {
   ) => {
     if (!job) return;
     setErrorMessage("");
+    cancelBatchRef.current = false;
+    setActiveProcess("transcribe");
     const useAssembly =
       provider === "assemblyai" ||
       (provider === "auto" && configStatus.assemblyConfigured);
@@ -199,17 +310,25 @@ export default function App() {
         : `Transcribing ${parts.length} dialogue parts using ${workers} parallel Gemini workers...`
     );
     try {
-      const res = await fetch(`/api/transcribe/${job.jobId}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ language, workers, provider }),
-      });
+      const res = await runCancellableFetch(
+        `/api/transcribe/${job.jobId}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ language, workers, provider }),
+        },
+        900000,
+        "Transcription"
+      );
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Transcription failed");
       setParts(data.parts || []);
     } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : "Transcription failed");
+      if (!(err instanceof Error && err.name === "UserCancelledError")) {
+        setErrorMessage(err instanceof Error ? err.message : "Transcription failed");
+      }
     } finally {
+      setActiveProcess(null);
       setBusyMessage("");
     }
   };
@@ -249,18 +368,28 @@ export default function App() {
   const handleAutoTranslate = async () => {
     if (!job) return;
     setErrorMessage("");
+    cancelBatchRef.current = false;
+    setActiveProcess("translate");
     setBusyMessage("Translating all dialogue turns into natural spoken Myanmar...");
     try {
-      const res = await fetch(`/api/translate-gemini/${job.jobId}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-      });
+      const res = await runCancellableFetch(
+        `/api/translate-gemini/${job.jobId}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+        },
+        300000,
+        "Auto-translation"
+      );
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Translation failed");
       setParts(data.parts || []);
     } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : "Translation failed");
+      if (!(err instanceof Error && err.name === "UserCancelledError")) {
+        setErrorMessage(err instanceof Error ? err.message : "Translation failed");
+      }
     } finally {
+      setActiveProcess(null);
       setBusyMessage("");
     }
   };
@@ -310,42 +439,158 @@ export default function App() {
     }
   };
 
-  const handleGenerateTtsPart = async (partId: number) => {
-    if (!job) return;
-    const part = parts.find((p) => p.id === partId);
-    if (!part) return;
-    setErrorMessage("");
-    setTtsGeneratingId(partId);
+  const runSingleTtsPart = async (
+    part: DialoguePart,
+    force = false
+  ): Promise<{ ok: boolean; cancelled?: boolean; error?: string }> => {
+    if (!job) return { ok: false, error: "No active job" };
+    setTtsGeneratingId(part.id);
     try {
-      const res = await fetch(`/api/tts-part/${job.jobId}/${partId}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          voice: settings.voice,
-          speed: settings.speechSpeed,
-          sourceText: part.sourceText,
-          translatedText: part.translatedText,
-          useOriginalSound: part.useOriginalSound,
-        }),
-      });
+      const res = await runCancellableFetch(
+        `/api/tts-part/${job.jobId}/${part.id}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            voice: settings.voice,
+            speed: settings.speechSpeed,
+            sourceText: part.sourceText,
+            translatedText: part.translatedText,
+            useOriginalSound: part.useOriginalSound,
+            force,
+          }),
+        },
+        45000,
+        `Part #${part.id} Edge TTS`
+      );
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Edge TTS generation failed");
-      setParts((prev) => prev.map((p) => (p.id === partId ? data.part : p)));
+      setParts((prev) => prev.map((p) => (p.id === part.id ? data.part : p)));
+      setFailedTtsMap((prev) => {
+        if (!(part.id in prev)) return prev;
+        const copy = { ...prev };
+        delete copy[part.id];
+        return copy;
+      });
+      return { ok: true };
     } catch (err) {
-      setErrorMessage(
-        err instanceof Error ? err.message : "Edge TTS generation failed"
-      );
+      if (err instanceof Error && err.name === "UserCancelledError") {
+        return { ok: false, cancelled: true };
+      }
+      const msg = err instanceof Error ? err.message : "Edge TTS generation failed";
+      setFailedTtsMap((prev) => ({ ...prev, [part.id]: msg }));
+      return { ok: false, error: msg };
     } finally {
       setTtsGeneratingId(null);
     }
   };
 
-  const handleGenerateAllTts = async () => {
-    for (const p of parts) {
-      const text = (p.translatedText || p.sourceText || "").trim();
-      if (!p.useOriginalSound && text && !text.includes("(No speech")) {
-        await handleGenerateTtsPart(p.id);
+  const handleGenerateTtsPart = async (partId: number) => {
+    if (!job) return;
+    const part = parts.find((p) => p.id === partId);
+    if (!part) return;
+    setErrorMessage("");
+    cancelBatchRef.current = false;
+    setActiveProcess("tts_part");
+    setBusyMessage(`Generating Edge TTS for Part #${partId}...`);
+    const result = await runSingleTtsPart(part, true);
+    setActiveProcess(null);
+    setBusyMessage("");
+    if (!result.ok && !result.cancelled && result.error) {
+      setErrorMessage(`Part #${partId} TTS failed: ${result.error}`);
+    }
+  };
+
+  const runTtsBatch = async (targetParts: DialoguePart[], labelPrefix: string) => {
+    if (!job || targetParts.length === 0) return;
+    setErrorMessage("");
+    cancelBatchRef.current = false;
+    setActiveProcess("tts_all");
+    const failedIds: number[] = [];
+
+    for (let i = 0; i < targetParts.length; i++) {
+      if (cancelBatchRef.current) break;
+      const p = targetParts[i];
+      setBusyMessage(
+        `${labelPrefix} (${i + 1}/${targetParts.length} · Part #${p.id})${
+          failedIds.length > 0 ? ` · ${failedIds.length} failed so far` : ""
+        }...`
+      );
+      const res = await runSingleTtsPart(p, false);
+      if (res.cancelled || cancelBatchRef.current) break;
+      if (!res.ok) {
+        failedIds.push(p.id);
       }
+    }
+
+    const wasCancelled = cancelBatchRef.current;
+    setActiveProcess(null);
+    setBusyMessage("");
+    if (failedIds.length > 0 && !wasCancelled) {
+      setErrorMessage(
+        `Edge TTS finished with ${failedIds.length} failed part(s): ${failedIds
+          .map((id) => `#${id}`)
+          .join(", ")}. Click "Retry Failed TTS" to retry only those parts.`
+      );
+    }
+  };
+
+  const handleGenerateAllTts = async () => {
+    const eligible = parts.filter((p) => {
+      const text = (p.translatedText || p.sourceText || "").trim();
+      return !p.useOriginalSound && text && !text.includes("(No speech");
+    });
+    await runTtsBatch(eligible, "Generating Edge TTS");
+  };
+
+  const handleRetryFailedTts = async () => {
+    const failedSet = new Set(Object.keys(failedTtsMap).map(Number));
+    const failedList = parts.filter((p) => failedSet.has(p.id));
+    await runTtsBatch(failedList, "Retrying Failed TTS");
+  };
+
+  const runSingleRenderPart = async (
+    part: DialoguePart
+  ): Promise<{ ok: boolean; cancelled?: boolean; error?: string }> => {
+    if (!job) return { ok: false, error: "No active job" };
+    setRenderingId(part.id);
+    try {
+      const res = await runCancellableFetch(
+        `/api/render-part/${job.jobId}/${part.id}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            settings,
+            sourceText: part.sourceText,
+            translatedText: part.translatedText,
+            useOriginalSound: part.useOriginalSound,
+            videoSpeed: part.videoSpeed ?? null,
+          }),
+        },
+        180000,
+        `Part #${part.id} render`
+      );
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Clip render failed");
+      setParts((prev) => prev.map((p) => (p.id === part.id ? data.part : p)));
+      setMergedVideo(null);
+      setFailedRenderMap((prev) => {
+        if (!(part.id in prev)) return prev;
+        const copy = { ...prev };
+        delete copy[part.id];
+        return copy;
+      });
+      return { ok: true };
+    } catch (err) {
+      if (err instanceof Error && err.name === "UserCancelledError") {
+        return { ok: false, cancelled: true };
+      }
+      const msg = err instanceof Error ? err.message : "Clip render failed";
+      setFailedRenderMap((prev) => ({ ...prev, [part.id]: msg }));
+      return { ok: false, error: msg };
+    } finally {
+      setRenderingId(null);
     }
   };
 
@@ -354,45 +599,75 @@ export default function App() {
     const part = parts.find((p) => p.id === partId);
     if (!part) return;
     setErrorMessage("");
-    setRenderingId(partId);
-    try {
-      const res = await fetch(`/api/render-part/${job.jobId}/${partId}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          settings,
-          sourceText: part.sourceText,
-          translatedText: part.translatedText,
-          useOriginalSound: part.useOriginalSound,
-          videoSpeed: part.videoSpeed ?? null,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Clip render failed");
-      setParts((prev) => prev.map((p) => (p.id === partId ? data.part : p)));
-      setMergedVideo(null);
-    } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : "Render failed");
-    } finally {
-      setRenderingId(null);
+    cancelBatchRef.current = false;
+    setActiveProcess("render_part");
+    setBusyMessage(`Rendering Part #${partId}...`);
+    const result = await runSingleRenderPart(part);
+    setActiveProcess(null);
+    setBusyMessage("");
+    if (!result.ok && !result.cancelled && result.error) {
+      setErrorMessage(`Part #${partId} render failed: ${result.error}`);
+    }
+  };
+
+  const runRenderBatch = async (targetParts: DialoguePart[], labelPrefix: string) => {
+    if (!job || targetParts.length === 0) return;
+    setErrorMessage("");
+    cancelBatchRef.current = false;
+    setActiveProcess("render_all");
+    const failedIds: number[] = [];
+
+    for (let i = 0; i < targetParts.length; i++) {
+      if (cancelBatchRef.current) break;
+      const p = targetParts[i];
+      setBusyMessage(
+        `${labelPrefix} (${i + 1}/${targetParts.length} · Part #${p.id})${
+          failedIds.length > 0 ? ` · ${failedIds.length} failed so far` : ""
+        }...`
+      );
+      const res = await runSingleRenderPart(p);
+      if (res.cancelled || cancelBatchRef.current) break;
+      if (!res.ok) {
+        failedIds.push(p.id);
+      }
+    }
+
+    const wasCancelled = cancelBatchRef.current;
+    setActiveProcess(null);
+    setBusyMessage("");
+    if (failedIds.length > 0 && !wasCancelled) {
+      setErrorMessage(
+        `Batch render finished with ${failedIds.length} failed clip(s): ${failedIds
+          .map((id) => `#${id}`)
+          .join(", ")}. Click "Retry Failed Clips" to retry only those clips.`
+      );
     }
   };
 
   const handleRenderAll = async () => {
-    for (const p of parts) {
-      await handleRenderPart(p.id);
-    }
+    await runRenderBatch(parts, "Rendering Clips");
+  };
+
+  const handleRetryFailedRenders = async () => {
+    const failedSet = new Set(Object.keys(failedRenderMap).map(Number));
+    const failedList = parts.filter((p) => failedSet.has(p.id));
+    await runRenderBatch(failedList, "Retrying Failed Clips");
   };
 
   const handleMergeAll = async () => {
     if (!job) return;
     setErrorMessage("");
+    cancelBatchRef.current = false;
     setIsMerging(true);
+    setActiveProcess("merge");
     setBusyMessage("Merging rendered clips into full video...");
     try {
-      const res = await fetch(`/api/merge-all/${job.jobId}`, {
-        method: "POST",
-      });
+      const res = await runCancellableFetch(
+        `/api/merge-all/${job.jobId}`,
+        { method: "POST" },
+        600000,
+        "Merge clips"
+      );
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Failed to merge clips");
       setMergedVideo({
@@ -401,9 +676,12 @@ export default function App() {
         clipCount: data.clipCount,
       });
     } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : "Merge failed");
+      if (!(err instanceof Error && err.name === "UserCancelledError")) {
+        setErrorMessage(err instanceof Error ? err.message : "Merge failed");
+      }
     } finally {
       setIsMerging(false);
+      setActiveProcess(null);
       setBusyMessage("");
     }
   };
@@ -492,11 +770,21 @@ export default function App() {
         </div>
       </header>
 
-      {/* Active Task Banner */}
-      {busyMessage && (
-        <div className="bg-indigo-950/60 border-b border-indigo-500/30 px-6 py-2.5 flex items-center gap-3 text-xs text-indigo-200">
-          <Loader2 className="w-4 h-4 animate-spin text-indigo-400 shrink-0" />
-          <span>{busyMessage}</span>
+      {/* Active Task Banner with Manual Stop */}
+      {(busyMessage || activeProcess !== null) && (
+        <div className="bg-indigo-950/60 border-b border-indigo-500/30 px-6 py-2.5 flex items-center justify-between gap-3 text-xs text-indigo-200">
+          <div className="flex items-center gap-3 min-w-0">
+            <Loader2 className="w-4 h-4 animate-spin text-indigo-400 shrink-0" />
+            <span className="truncate">{busyMessage || "Processing..."}</span>
+          </div>
+          <button
+            type="button"
+            onClick={handleStopProcess}
+            className="px-3 py-1 rounded-md bg-red-600 hover:bg-red-500 text-white font-semibold flex items-center gap-1.5 shrink-0 whitespace-nowrap"
+          >
+            <Square className="w-3 h-3 fill-current" />
+            Stop
+          </button>
         </div>
       )}
 
@@ -544,6 +832,7 @@ export default function App() {
                 onUploadBgm={(f) => handleUploadAsset("bgm", f)}
                 bgmFilename={bgmFilename}
                 onProceedSplit={() => handleSplit(0.5, 8.0, 0.25)}
+                onStopProcess={handleStopProcess}
               />
             </div>
           </div>
@@ -557,6 +846,7 @@ export default function App() {
             isBusy={Boolean(busyMessage)}
             onChangeResolution={(res) => updateSetting("resolution", res)}
             onRerunSplit={handleSplit}
+            onStopProcess={handleStopProcess}
             onProceedNext={() => setActiveTab("sync")}
           />
         )}
@@ -568,9 +858,12 @@ export default function App() {
             speechSpeed={settings.speechSpeed}
             resolution={settings.resolution}
             isBusy={Boolean(busyMessage)}
+            activeProcess={activeProcess}
             ttsGeneratingId={ttsGeneratingId}
             renderingId={renderingId}
             isMerging={isMerging}
+            failedTtsMap={failedTtsMap}
+            failedRenderMap={failedRenderMap}
             mergedVideo={mergedVideo}
             geminiConfigured={configStatus.geminiConfigured}
             assemblyConfigured={configStatus.assemblyConfigured}
@@ -584,9 +877,12 @@ export default function App() {
             onUpdatePartVideoSpeed={handleUpdatePartVideoSpeed}
             onGenerateTtsPart={handleGenerateTtsPart}
             onGenerateAllTts={handleGenerateAllTts}
+            onRetryFailedTts={handleRetryFailedTts}
             onRenderPart={handleRenderPart}
             onRenderAll={handleRenderAll}
+            onRetryFailedRenders={handleRetryFailedRenders}
             onMergeAll={handleMergeAll}
+            onStopProcess={handleStopProcess}
           />
         )}
       </main>

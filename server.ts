@@ -334,6 +334,13 @@ async function startServer() {
         providerUsed = assemblyConfigured ? "assemblyai" : "gemini";
       }
 
+      const reqAbort = new AbortController();
+      req.on("close", () => {
+        if (!res.writableEnded) {
+          reqAbort.abort();
+        }
+      });
+
       let results: Record<number, string>;
       if (providerUsed === "assemblyai") {
         try {
@@ -341,7 +348,8 @@ async function startServer() {
             job.parts,
             job.videoPath,
             tmpWavDir,
-            language
+            language,
+            reqAbort.signal
           );
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
@@ -547,14 +555,29 @@ async function startServer() {
 
       const voice = String(req.body?.voice || "my-MM-ThihaNeural");
       const speed = Math.max(0.8, Math.min(1.4, Number(req.body?.speed || 1.0)));
+      const force = Boolean(req.body?.force);
 
       const rendersDir = resolveConfinedPath(job.jobDir, "renders");
       fs.mkdirSync(rendersDir, { recursive: true });
       const wavPath = resolveConfinedPath(rendersDir, `tts_part_${idNum}.wav`);
+      const expectedKey = `${voice}|${speed}|${textToSpeak}`;
+
+      if (
+        !force &&
+        part.ttsCacheKey === expectedKey &&
+        fs.existsSync(wavPath) &&
+        (part.ttsDuration ?? 0) > 0
+      ) {
+        if (!part.ttsUrl) {
+          part.ttsUrl = `/api/tts-audio/${jobId}/${idNum}?t=${Date.now()}`;
+        }
+        res.json({ part });
+        return;
+      }
 
       const { duration } = await generateTtsAudio(textToSpeak, voice, wavPath, speed);
       part.ttsDuration = Number(duration.toFixed(2));
-      part.ttsCacheKey = `${voice}|${speed}|${textToSpeak}`;
+      part.ttsCacheKey = expectedKey;
       part.ttsUrl = `/api/tts-audio/${jobId}/${idNum}?t=${Date.now()}`;
 
       res.json({ part });

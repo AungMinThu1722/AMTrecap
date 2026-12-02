@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { RotateCw, Play, ArrowRight, Loader2 } from "lucide-react";
+import { RotateCw, Play, ArrowRight, Loader2, Square } from "lucide-react";
 import type { DialoguePart, OutputResolution, VideoJobInfo } from "../types/studio";
 
 interface DialogueSplitsViewProps {
@@ -9,6 +9,7 @@ interface DialogueSplitsViewProps {
   isBusy: boolean;
   onChangeResolution: (res: OutputResolution) => void;
   onRerunSplit: (minSilence: number, maxDuration: number, breathing: number) => void;
+  onStopProcess: () => void;
   onProceedNext: () => void;
 }
 
@@ -25,6 +26,7 @@ export function DialogueSplitsView({
   isBusy,
   onChangeResolution,
   onRerunSplit,
+  onStopProcess,
   onProceedNext,
 }: DialogueSplitsViewProps) {
   const [minSilence, setMinSilence] = useState(0.5);
@@ -110,6 +112,17 @@ export function DialogueSplitsView({
             )}
             Re-run Split
           </button>
+
+          {isBusy && (
+            <button
+              type="button"
+              onClick={onStopProcess}
+              className="px-3.5 py-2 rounded-lg bg-red-600 hover:bg-red-500 text-xs font-semibold text-white flex items-center gap-1.5 whitespace-nowrap"
+            >
+              <Square className="w-3.5 h-3.5 fill-current" />
+              Stop Split
+            </button>
+          )}
 
           <button
             type="button"

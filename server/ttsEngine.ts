@@ -155,6 +155,24 @@ export async function getMediaInfo(filePath: string): Promise<{
   };
 }
 
+function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error(`${label} timed out after ${Math.round(ms / 1000)}s`));
+    }, ms);
+    promise.then(
+      (val) => {
+        clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
 export async function generateTtsAudio(
   text: string,
   voiceId: string,
@@ -184,30 +202,42 @@ export async function generateTtsAudio(
     );
     const tts = new MsEdgeTTS({
       connectionTimeoutMs: 12000,
-      synthesisTimeoutMs: 45000,
+      synthesisTimeoutMs: 22000,
     });
 
     try {
       fs.mkdirSync(tempDir, { recursive: true });
-      await tts.setMetadata(
-        resolvedVoice,
-        OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3
+
+      const audioFilePath = await withTimeout(
+        (async () => {
+          await tts.setMetadata(
+            resolvedVoice,
+            OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3
+          );
+          const result = await tts.toFile(tempDir, cleanText, {
+            rate: rateStr,
+          });
+          return result.audioFilePath;
+        })(),
+        25000,
+        "Edge TTS synthesis"
       );
-      const { audioFilePath } = await tts.toFile(tempDir, cleanText, {
-        rate: rateStr,
-      });
 
       try {
-        await execFileAsync(getFfmpegBin(), [
-          "-y",
-          "-i",
-          audioFilePath,
-          "-ar",
-          "24000",
-          "-ac",
-          "1",
-          outputPath,
-        ]);
+        await execFileAsync(
+          getFfmpegBin(),
+          [
+            "-y",
+            "-i",
+            audioFilePath,
+            "-ar",
+            "24000",
+            "-ac",
+            "1",
+            outputPath,
+          ],
+          { timeout: 20000 }
+        );
       } catch (ffErr) {
         throw formatFfmpegError(ffErr);
       }
@@ -219,7 +249,12 @@ export async function generateTtsAudio(
       throw new Error("Edge TTS generated an empty audio file.");
     } catch (err) {
       lastError = err;
-      await new Promise((r) => setTimeout(r, 500));
+      try {
+        tts.close();
+      } catch {
+        // ignore close errors
+      }
+      await new Promise((r) => setTimeout(r, 600));
     } finally {
       try {
         tts.close();
