@@ -383,7 +383,10 @@ async function startServer() {
       }
 
       const reqAbort = new AbortController();
-      req.on("close", () => {
+      // Use res "close" (not req): in Node 24 req "close" fires as soon as the
+      // request body is fully received, which instantly aborted transcription.
+      // res "close" with !writableEnded only fires on real client disconnects.
+      res.on("close", () => {
         if (!res.writableEnded) {
           reqAbort.abort();
         }
