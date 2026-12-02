@@ -292,10 +292,15 @@ export function TranslationSyncView({
                 type="button"
                 disabled={isRunningAny || parts.length === 0}
                 onClick={onAutoTranslate}
+                title={
+                  geminiConfigured
+                    ? "Translate dialogue parts into Myanmar via Gemini"
+                    : 'Requires GEMINI_API_KEY in .env (AssemblyAI handles transcription only). Use "Copy All (+AI)" + "Paste All" without Gemini.'
+                }
                 className="px-3.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-xs font-semibold text-white flex items-center gap-1.5 whitespace-nowrap"
               >
                 <Sparkles className="w-3.5 h-3.5" />
-                Auto-Translate (Myanmar)
+                {geminiConfigured ? "Auto-Translate (Myanmar)" : "Auto-Translate (Needs Gemini Key)"}
               </button>
             )}
           </div>

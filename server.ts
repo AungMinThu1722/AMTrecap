@@ -23,8 +23,10 @@ import {
 } from "./server/geminiService.ts";
 import {
   isAssemblyConfigured,
-  transcribeVideoWithAssemblyAI,
-} from "./server/assemblyService.ts";
+  isGeminiConfigured,
+  loadLocalEnvFiles,
+} from "./server/envConfig.ts";
+import { transcribeVideoWithAssemblyAI } from "./server/assemblyService.ts";
 import {
   detectDialogueSplits,
   generateSampleChineseVideo,
@@ -34,6 +36,7 @@ import {
 } from "./server/videoProcessor.ts";
 
 dotenv.config();
+loadLocalEnvFiles();
 
 const PORT = 3000;
 const WORKSPACE_DIR = path.resolve(process.cwd(), "workspace");
@@ -65,8 +68,7 @@ async function startServer() {
 
   // Safe configuration check (never exposes secrets)
   app.get("/api/config-status", async (_req, res) => {
-    const key = process.env.GEMINI_API_KEY?.trim();
-    const geminiConfigured = Boolean(key && key !== "MY_GEMINI_API_KEY");
+    const geminiConfigured = isGeminiConfigured();
     const assemblyConfigured = isAssemblyConfigured();
     const ffmpegAvailable = await checkFfmpegAvailable();
     res.json({
@@ -321,9 +323,32 @@ async function startServer() {
       const requestedProvider = String(req.body?.provider || "auto").toLowerCase();
       const tmpWavDir = resolveConfinedPath(job.jobDir, "tmp_wav");
 
-      const geminiKey = process.env.GEMINI_API_KEY?.trim();
-      const geminiConfigured = Boolean(geminiKey && geminiKey !== "MY_GEMINI_API_KEY");
+      const geminiConfigured = isGeminiConfigured();
       const assemblyConfigured = isAssemblyConfigured();
+
+      if (requestedProvider === "auto" && !assemblyConfigured && !geminiConfigured) {
+        res.status(400).json({
+          error:
+            "No transcription API key found. Add ASSEMBLYAI_API_KEY (or ASSEMBLY_API_KEY) for AssemblyAI, or GEMINI_API_KEY for Gemini, in your .env file.",
+        });
+        return;
+      }
+
+      if (requestedProvider === "assemblyai" && !assemblyConfigured) {
+        res.status(400).json({
+          error:
+            "AssemblyAI API key is not set. Add ASSEMBLYAI_API_KEY (or ASSEMBLY_API_KEY) in your .env file.",
+        });
+        return;
+      }
+
+      if (requestedProvider === "gemini" && !geminiConfigured) {
+        res.status(400).json({
+          error:
+            'GEMINI_API_KEY is not set. Add GEMINI_API_KEY in your .env file, or switch Engine to "AssemblyAI".',
+        });
+        return;
+      }
 
       let providerUsed: "assemblyai" | "gemini";
       if (requestedProvider === "assemblyai") {
@@ -464,6 +489,14 @@ async function startServer() {
       const job = JOBS.get(jobId);
       if (!job || job.parts.length === 0) {
         res.status(404).json({ error: "No dialogue parts found" });
+        return;
+      }
+
+      if (!isGeminiConfigured()) {
+        res.status(400).json({
+          error:
+            'Auto-Translate (Myanmar) requires GEMINI_API_KEY in .env (AssemblyAI only handles audio transcription). Use "Copy All (+AI)" and "Paste All" instead, or add GEMINI_API_KEY.',
+        });
         return;
       }
 

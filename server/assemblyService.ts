@@ -3,6 +3,7 @@ import path from "path";
 import { execFile } from "child_process";
 import { promisify } from "util";
 import { getFfmpegBin, formatFfmpegError } from "./ffmpegPath.ts";
+import { getAssemblyApiKey, isAssemblyConfigured } from "./envConfig.ts";
 import type { DialoguePart } from "./types.ts";
 
 const execFileAsync = promisify(execFile);
@@ -24,17 +25,7 @@ interface AssemblyTranscriptResponse {
   error?: string;
 }
 
-export function getAssemblyApiKey(): string {
-  const key = process.env.ASSEMBLYAI_API_KEY?.trim() || "";
-  if (!key || key === "MY_ASSEMBLYAI_API_KEY") {
-    return "";
-  }
-  return key;
-}
-
-export function isAssemblyConfigured(): boolean {
-  return Boolean(getAssemblyApiKey());
-}
+export { getAssemblyApiKey, isAssemblyConfigured };
 
 function normalizeAssemblyError(status: number, rawBody: string): Error {
   let detail = rawBody;
@@ -47,7 +38,7 @@ function normalizeAssemblyError(status: number, rawBody: string): Error {
 
   if (status === 401 || status === 403 || /invalid.*api.*key|unauthorized/i.test(detail)) {
     return new Error(
-      "AssemblyAI API key is missing or invalid. Please check ASSEMBLYAI_API_KEY in your .env file or Settings > Secrets."
+      "AssemblyAI API key is missing or invalid. Please check ASSEMBLYAI_API_KEY (or ASSEMBLY_API_KEY) in your .env file or Settings > Secrets."
     );
   }
   if (status === 429 || /rate limit|too many requests/i.test(detail)) {
@@ -208,7 +199,7 @@ export async function transcribeVideoWithAssemblyAI(
   const apiKey = getAssemblyApiKey();
   if (!apiKey) {
     throw new Error(
-      "ASSEMBLYAI_API_KEY is not set. Add ASSEMBLYAI_API_KEY in a local .env file (Linux/Termux) or AI Studio Settings > Secrets, then restart the server."
+      "AssemblyAI API key is not set. Add ASSEMBLYAI_API_KEY (or ASSEMBLY_API_KEY) in your local .env file or AI Studio Settings > Secrets, then retry."
     );
   }
 
