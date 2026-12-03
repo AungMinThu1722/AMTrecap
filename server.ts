@@ -953,10 +953,12 @@ async function startServer() {
       const mergedUrl = `/api/download-merged/${jobId}?t=${Date.now()}`;
       job.mergedUrl = mergedUrl;
       job.mergedDuration = duration;
+      console.log(`[merge] job=${jobId} done: ${clipCount} clips → ${duration}s`);
 
       res.json({ mergedUrl, duration, clipCount });
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Failed to merge clips";
+      console.error(`[merge] job=${req.params.jobId} FAILED:`, msg);
       res.status(500).json({ error: msg });
     }
   });

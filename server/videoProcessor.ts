@@ -979,9 +979,120 @@ async function hasAudioStream(filePath: string): Promise<boolean> {
 
 // Windows caps process command lines at ~32K chars; a single filter_complex
 // holding every clip's scale/pad/aresample chains blows past that around
-// ~150 clips (spawn ENAMETOOLONG). Normalize+concat in bounded batches, then
-// join the uniform intermediates with a stream copy (no double re-encode).
+// ~150 clips (spawn ENAMETOOLONG). Two-stage strategy:
+//   1. Fast path — if every clip shares identical stream params (the normal
+//      case: all clips come from one render pipeline), join them with a
+//      demuxer concat + stream copy. Seconds instead of a full re-encode
+//      (re-encoding a 42-min / 335-clip job took ~36 min).
+//   2. Fallback — normalize+concat in bounded batches, then stream-copy the
+//      uniform intermediates together.
 const MERGE_BATCH_SIZE = 30;
+
+async function mapLimit<T, R>(
+  items: readonly T[],
+  limit: number,
+  fn: (item: T) => Promise<R>
+): Promise<R[]> {
+  const results: R[] = new Array(items.length);
+  let next = 0;
+  await Promise.all(
+    Array.from({ length: Math.min(limit, items.length) }, async () => {
+      for (;;) {
+        const i = next++;
+        if (i >= items.length) return;
+        results[i] = await fn(items[i]);
+      }
+    })
+  );
+  return results;
+}
+
+async function probeClipForConcat(
+  file: string
+): Promise<{ signature: string; duration: number }> {
+  const { stdout } = await execFileAsync(
+    getFfprobeBin(),
+    [
+      "-v",
+      "error",
+      "-show_entries",
+      "stream=codec_type,codec_name,width,height,pix_fmt,avg_frame_rate,time_base,sample_rate,channels,channel_layout",
+      "-show_entries",
+      "format=duration",
+      "-of",
+      "json",
+      file,
+    ],
+    { maxBuffer: 4 * 1024 * 1024 }
+  );
+  const data = JSON.parse(stdout) as {
+    streams?: unknown[];
+    format?: { duration?: string };
+  };
+  return {
+    signature: JSON.stringify(data.streams ?? []),
+    duration: Number(data.format?.duration || 0),
+  };
+}
+
+async function tryStreamCopyConcat(
+  clipPaths: string[],
+  outMp4: string,
+  rendersDir: string
+): Promise<{ duration: number; clipCount: number } | null> {
+  let attempted = false;
+  try {
+    const probes = await mapLimit(clipPaths, 8, probeClipForConcat);
+    const first = probes[0].signature;
+    // Mixed stream params (resolution, fps, audio layout...) need the
+    // normalizing fallback instead of a raw stream copy.
+    if (!probes.every((p) => p.signature === first)) return null;
+
+    const listFile = path.join(rendersDir, "_merge_list.txt");
+    fs.writeFileSync(
+      listFile,
+      clipPaths
+        .map((f) => `file '${path.resolve(f).replace(/\\/g, "/")}'`)
+        .join("\n") + "\n",
+      "utf8"
+    );
+    attempted = true;
+    try {
+      await execFileAsync(
+        getFfmpegBin(),
+        [
+          "-y",
+          "-f",
+          "concat",
+          "-safe",
+          "0",
+          "-i",
+          listFile,
+          "-c",
+          "copy",
+          "-movflags",
+          "+faststart",
+          outMp4,
+        ],
+        { cwd: path.resolve(rendersDir), maxBuffer: 40 * 1024 * 1024 }
+      );
+    } finally {
+      fs.rmSync(listFile, { force: true });
+    }
+
+    const expected = probes.reduce((sum, p) => sum + p.duration, 0);
+    const actual = (await getMediaInfo(outMp4)).duration;
+    // Reject truncated/gappy output: allow1% or 2s drift, whichever is bigger
+    if (Math.abs(actual - expected) > Math.max(2, expected * 0.01)) {
+      fs.rmSync(outMp4, { force: true });
+      return null;
+    }
+    return { duration: Number(actual.toFixed(2)), clipCount: clipPaths.length };
+  } catch {
+    if (attempted) fs.rmSync(outMp4, { force: true });
+    return null;
+  }
+}
 
 async function runNormalizeConcat(
   clips: string[],
@@ -1085,6 +1196,19 @@ export async function mergeRenderedClips(
     if (f.startsWith("_merge_batch_") || f === "_merge_list.txt") {
       fs.rmSync(path.join(rendersDir, f), { force: true });
     }
+  }
+
+  // Fast path: identical stream params → stream-copy concat (seconds)
+  const fast = await tryStreamCopyConcat(clipPaths, outMp4, rendersDir);
+  if (fast) {
+    console.log(
+      `[merge] fast path: ${fast.clipCount} clips joined by stream copy in ${fast.duration}s output`
+    );
+    return {
+      outputPath: outMp4,
+      duration: fast.duration,
+      clipCount: fast.clipCount,
+    };
   }
 
   const intermediates: string[] = [];

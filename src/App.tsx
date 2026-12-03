@@ -750,7 +750,7 @@ export default function App() {
       const res = await runCancellableFetch(
         `/api/merge-all/${job.jobId}`,
         { method: "POST" },
-        600000,
+        1800000,
         "Merge clips"
       );
       const data = await res.json();
