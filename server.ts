@@ -57,6 +57,108 @@ function resolveConfinedPath(baseDir: string, ...segments: string[]): string {
   return resolved;
 }
 
+// ---- Auto-save / resume -------------------------------------------------
+// Jobs live in memory for speed; every state change is mirrored to
+// workspace/<jobId>/job.json (change-detected) so a server restart, app
+// update, or page reload never loses split/transcript/translation work.
+type PersistedJob = {
+  version: number;
+  filename: string;
+  width: number;
+  height: number;
+  duration: number;
+  logoFile: string | null;
+  bgmFile: string | null;
+  mergedUrl: string | null;
+  mergedDuration: number | null;
+  parts: VideoJob["parts"];
+};
+
+const jobSnapshots = new Map<string, string>();
+
+function serializeJobCore(job: VideoJob): Omit<PersistedJob, "version"> {
+  return {
+    filename: job.filename,
+    width: job.width,
+    height: job.height,
+    duration: job.duration,
+    logoFile: job.logoPath ? path.basename(job.logoPath) : null,
+    bgmFile: job.bgmPath ? path.basename(job.bgmPath) : null,
+    mergedUrl: job.mergedUrl ?? null,
+    mergedDuration: job.mergedDuration ?? null,
+    parts: job.parts,
+  };
+}
+
+function persistJob(job: VideoJob): void {
+  try {
+    const core = serializeJobCore(job);
+    const fingerprint = JSON.stringify(core);
+    if (jobSnapshots.get(job.jobId) === fingerprint) return;
+    fs.mkdirSync(job.jobDir, { recursive: true });
+    const file = path.join(job.jobDir, "job.json");
+    const tmp = file + ".tmp";
+    fs.writeFileSync(
+      tmp,
+      JSON.stringify({ version: 1, savedAt: Date.now(), ...core }, null, 2)
+    );
+    fs.renameSync(tmp, file); // atomic swap so a crash never corrupts state
+    jobSnapshots.set(job.jobId, fingerprint);
+  } catch {
+    // Persistence must never crash a running job.
+  }
+}
+
+function restorePersistedJobs(): void {
+  let entries: fs.Dirent[];
+  try {
+    entries = fs.readdirSync(WORKSPACE_DIR, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  for (const entry of entries) {
+    if (!entry.isDirectory() || !isValidJobId(entry.name)) continue;
+    const jobDir = path.join(WORKSPACE_DIR, entry.name);
+    const file = path.join(jobDir, "job.json");
+    if (!fs.existsSync(file)) continue;
+    try {
+      const state = JSON.parse(fs.readFileSync(file, "utf8")) as PersistedJob;
+      if (!Array.isArray(state.parts)) continue;
+      const sourceFile = fs
+        .readdirSync(jobDir)
+        .find((f) => f.toLowerCase().startsWith("source."));
+      if (!sourceFile) continue;
+      const job: VideoJob = {
+        jobId: entry.name,
+        filename: state.filename,
+        videoPath: path.join(jobDir, sourceFile),
+        jobDir,
+        width: state.width,
+        height: state.height,
+        duration: state.duration,
+        parts: state.parts,
+        mergedUrl: state.mergedUrl ?? undefined,
+        mergedDuration: state.mergedDuration ?? undefined,
+      };
+      if (state.logoFile) {
+        const p = path.join(jobDir, state.logoFile);
+        if (fs.existsSync(p)) job.logoPath = p;
+      }
+      if (state.bgmFile) {
+        const p = path.join(jobDir, state.bgmFile);
+        if (fs.existsSync(p)) job.bgmPath = p;
+      }
+      JOBS.set(entry.name, job);
+      jobSnapshots.set(entry.name, JSON.stringify(serializeJobCore(job)));
+      console.log(
+        `[resume] restored job ${entry.name} (${state.filename}, ${state.parts.length} parts)`
+      );
+    } catch {
+      // Skip unreadable/corrupt state files.
+    }
+  }
+}
+
 const upload = multer({
   dest: path.join(WORKSPACE_DIR, "_uploads"),
   limits: { fileSize: 1024 * 1024 * 1024 }, // 1 GB max
@@ -65,6 +167,25 @@ const upload = multer({
 async function startServer() {
   const app = express();
   app.use(express.json({ limit: "10mb" }));
+
+  // Resume jobs saved to disk by a previous server run
+  restorePersistedJobs();
+  // Auto-save: flush any in-memory job changes to job.json every 2s
+  const saveTimer = setInterval(() => {
+    for (const job of JOBS.values()) persistJob(job);
+  }, 2000);
+  saveTimer.unref();
+  const flushAllJobs = () => {
+    for (const job of JOBS.values()) persistJob(job);
+  };
+  process.on("SIGINT", () => {
+    flushAllJobs();
+    process.exit(0);
+  });
+  process.on("SIGTERM", () => {
+    flushAllJobs();
+    process.exit(0);
+  });
 
   // Safe configuration check (never exposes secrets)
   app.get("/api/config-status", async (_req, res) => {
@@ -199,6 +320,42 @@ async function startServer() {
     }
   });
 
+  // Restore a job's full state (info + parts) so the UI can resume after reload
+  app.get("/api/job/:jobId", (req, res) => {
+    const { jobId } = req.params;
+    if (!isValidJobId(jobId)) {
+      res.status(400).json({ error: "Invalid job ID" });
+      return;
+    }
+    const job = JOBS.get(jobId);
+    if (!job || !fs.existsSync(job.videoPath)) {
+      res.status(404).json({ error: "Job not found" });
+      return;
+    }
+    res.json({
+      job: {
+        jobId: job.jobId,
+        filename: job.filename,
+        width: job.width,
+        height: job.height,
+        duration: job.duration,
+        videoUrl: `/api/video/${job.jobId}`,
+        logoUrl: job.logoPath
+          ? `/api/asset/${job.jobId}/logo?t=${Date.now()}`
+          : null,
+        bgmFilename: job.bgmPath ? path.basename(job.bgmPath) : null,
+      },
+      parts: job.parts,
+      merged: job.mergedUrl
+        ? {
+            url: job.mergedUrl,
+            duration: job.mergedDuration ?? 0,
+            clipCount: job.parts.filter((p) => p.renderedUrl).length,
+          }
+        : null,
+    });
+  });
+
   // Delete a job and clean up all its workspace files (video, audio, rendered clips, merged MP4)
   app.delete("/api/job/:jobId", (req, res) => {
     try {
@@ -214,6 +371,7 @@ async function startServer() {
         fs.rmSync(jobDir, { recursive: true, force: true });
       }
       JOBS.delete(jobId);
+      jobSnapshots.delete(jobId);
 
       res.json({ ok: true, deletedJobId: jobId });
     } catch (err) {

@@ -20,7 +20,7 @@ interface TranslationSyncViewProps {
   resolution: OutputResolution;
   isBusy: boolean;
   activeProcess: ActiveProcess;
-  ttsGeneratingId: number | null;
+  ttsGeneratingIds: number[];
   renderingId: number | null;
   isMerging: boolean;
   failedTtsMap: Record<number, string>;
@@ -41,8 +41,8 @@ interface TranslationSyncViewProps {
   onToggleOriginalSound: (partId: number) => void;
   onUpdatePartVideoSpeed: (partId: number, speed: number | null) => void;
   onGenerateTtsPart: (partId: number) => Promise<void>;
-  onGenerateAllTts: () => Promise<void>;
-  onRetryFailedTts: () => Promise<void>;
+  onGenerateAllTts: (workers: number) => Promise<void>;
+  onRetryFailedTts: (workers: number) => Promise<void>;
   onRenderPart: (partId: number) => Promise<void>;
   onRenderAll: () => Promise<void>;
   onRetryFailedRenders: () => Promise<void>;
@@ -66,7 +66,7 @@ export function TranslationSyncView({
   resolution,
   isBusy,
   activeProcess,
-  ttsGeneratingId,
+  ttsGeneratingIds,
   renderingId,
   isMerging,
   failedTtsMap,
@@ -95,6 +95,7 @@ export function TranslationSyncView({
   const [sourceLang, setSourceLang] = useState("zh");
   const [provider, setProvider] = useState<"auto" | "assemblyai" | "gemini">("auto");
   const [workers, setWorkers] = useState(3);
+  const [ttsWorkers, setTtsWorkers] = useState(3);
   const [batchIdx, setBatchIdx] = useState(0);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [pasteOpen, setPasteOpen] = useState(false);
@@ -166,7 +167,7 @@ export function TranslationSyncView({
   const failedTtsCount = Object.keys(failedTtsMap).length;
   const failedRenderCount = Object.keys(failedRenderMap).length;
   const isRunningAny =
-    isBusy || activeProcess !== null || ttsGeneratingId !== null || renderingId !== null || isMerging;
+    isBusy || activeProcess !== null || ttsGeneratingIds.length > 0 || renderingId !== null || isMerging;
 
   return (
     <div className="space-y-6">
@@ -332,6 +333,25 @@ export function TranslationSyncView({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {activeProcess !== "tts_all" && (
+              <div className="flex items-center gap-1 p-1 bg-[#0B0F17] border border-slate-800 rounded-lg text-xs">
+                <span className="px-1.5 text-slate-500 text-[11px]">TTS Workers</span>
+                {[1, 2, 3, 4].map((w) => (
+                  <button
+                    key={w}
+                    type="button"
+                    onClick={() => setTtsWorkers(w)}
+                    className={`px-2.5 py-1 rounded font-mono tabular-nums transition-colors ${
+                      ttsWorkers === w
+                        ? "bg-violet-600 text-white"
+                        : "text-slate-400 hover:text-slate-200"
+                    }`}
+                  >
+                    {w}
+                  </button>
+                ))}
+              </div>
+            )}
             {activeProcess === "tts_all" ? (
               <button
                 type="button"
@@ -345,7 +365,7 @@ export function TranslationSyncView({
               <button
                 type="button"
                 disabled={isRunningAny || parts.length === 0}
-                onClick={onGenerateAllTts}
+                onClick={() => onGenerateAllTts(ttsWorkers)}
                 className="px-4 py-2 rounded-lg bg-violet-600 hover:bg-violet-500 disabled:opacity-40 text-xs font-semibold text-white flex items-center gap-1.5 whitespace-nowrap"
               >
                 <Volume2 className="w-3.5 h-3.5" />
@@ -357,7 +377,7 @@ export function TranslationSyncView({
               <button
                 type="button"
                 disabled={isRunningAny}
-                onClick={onRetryFailedTts}
+                onClick={() => onRetryFailedTts(ttsWorkers)}
                 className="px-3.5 py-2 rounded-lg bg-rose-600/90 hover:bg-rose-500 disabled:opacity-40 text-xs font-semibold text-white flex items-center gap-1.5 whitespace-nowrap"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
@@ -535,7 +555,7 @@ export function TranslationSyncView({
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
           {visibleParts.map((part) => {
-            const isTtsRunning = ttsGeneratingId === part.id;
+            const isTtsRunning = ttsGeneratingIds.includes(part.id);
             const isRenderingThis = renderingId === part.id;
             const isNoSpeech = part.sourceText.includes("(No speech");
             const isOriginalSound = Boolean(part.useOriginalSound) || isNoSpeech;

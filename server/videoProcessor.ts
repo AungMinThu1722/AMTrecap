@@ -977,6 +977,84 @@ async function hasAudioStream(filePath: string): Promise<boolean> {
   }
 }
 
+// Windows caps process command lines at ~32K chars; a single filter_complex
+// holding every clip's scale/pad/aresample chains blows past that around
+// ~150 clips (spawn ENAMETOOLONG). Normalize+concat in bounded batches, then
+// join the uniform intermediates with a stream copy (no double re-encode).
+const MERGE_BATCH_SIZE = 30;
+
+async function runNormalizeConcat(
+  clips: string[],
+  outPath: string,
+  targetW: number,
+  targetH: number
+): Promise<void> {
+  const inputArgs: string[] = ["-y"];
+  const filterParts: string[] = [];
+  const concatInputs: string[] = [];
+
+  const metas = await Promise.all(
+    clips.map(async (clip) => ({
+      info: await getMediaInfo(clip),
+      audioPresent: await hasAudioStream(clip),
+    }))
+  );
+
+  for (let i = 0; i < clips.length; i++) {
+    inputArgs.push("-i", path.basename(clips[i]));
+    const { info, audioPresent } = metas[i];
+
+    filterParts.push(
+      `[${i}:v]scale=${targetW}:${targetH}:force_original_aspect_ratio=decrease,pad=${targetW}:${targetH}:(ow-iw)/2:(oh-ih)/2:black,setsar=1,fps=30,format=yuv420p[v${i}]`
+    );
+
+    if (audioPresent) {
+      filterParts.push(
+        `[${i}:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo[a${i}]`
+      );
+    } else {
+      const dur = Math.max(0.2, info.duration || 1.0);
+      filterParts.push(
+        `anullsrc=r=48000:cl=stereo,atrim=duration=${dur.toFixed(3)}[a${i}]`
+      );
+    }
+    concatInputs.push(`[v${i}][a${i}]`);
+  }
+
+  filterParts.push(
+    `${concatInputs.join("")}concat=n=${clips.length}:v=1:a=1[outv][outa]`
+  );
+
+  await execFileAsync(
+    getFfmpegBin(),
+    [
+      ...inputArgs,
+      "-filter_complex",
+      filterParts.join(";"),
+      "-map",
+      "[outv]",
+      "-map",
+      "[outa]",
+      "-c:v",
+      "libx264",
+      "-preset",
+      "veryfast",
+      "-crf",
+      "20",
+      "-pix_fmt",
+      "yuv420p",
+      "-c:a",
+      "aac",
+      "-b:a",
+      "192k",
+      "-movflags",
+      "+faststart",
+      path.basename(outPath),
+    ],
+    { cwd: path.resolve(path.dirname(outPath)), maxBuffer: 40 * 1024 * 1024 }
+  );
+}
+
 export async function mergeRenderedClips(
   clipPaths: string[],
   rendersDir: string
@@ -1002,68 +1080,61 @@ export async function mergeRenderedClips(
   const targetW = ensureEven(firstInfo.width || 1080);
   const targetH = ensureEven(firstInfo.height || 1920);
 
-  const inputArgs: string[] = ["-y"];
-  const filterParts: string[] = [];
-  const concatInputs: string[] = [];
-
-  for (let i = 0; i < clipPaths.length; i++) {
-    const clip = clipPaths[i];
-    inputArgs.push("-i", path.basename(clip));
-    const info = i === 0 ? firstInfo : await getMediaInfo(clip);
-    const audioPresent = await hasAudioStream(clip);
-
-    filterParts.push(
-      `[${i}:v]scale=${targetW}:${targetH}:force_original_aspect_ratio=decrease,pad=${targetW}:${targetH}:(ow-iw)/2:(oh-ih)/2:black,setsar=1,fps=30,format=yuv420p[v${i}]`
-    );
-
-    if (audioPresent) {
-      filterParts.push(
-        `[${i}:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo[a${i}]`
-      );
-    } else {
-      const dur = Math.max(0.2, info.duration || 1.0);
-      filterParts.push(
-        `anullsrc=r=48000:cl=stereo,atrim=duration=${dur.toFixed(3)}[a${i}]`
-      );
+  // Remove stale intermediates from a previously interrupted merge
+  for (const f of fs.readdirSync(rendersDir)) {
+    if (f.startsWith("_merge_batch_") || f === "_merge_list.txt") {
+      fs.rmSync(path.join(rendersDir, f), { force: true });
     }
-    concatInputs.push(`[v${i}][a${i}]`);
   }
 
-  filterParts.push(
-    `${concatInputs.join("")}concat=n=${clipPaths.length}:v=1:a=1[outv][outa]`
-  );
-
+  const intermediates: string[] = [];
   try {
-    await execFileAsync(
-      getFfmpegBin(),
-      [
-      ...inputArgs,
-      "-filter_complex",
-      filterParts.join(";"),
-      "-map",
-      "[outv]",
-      "-map",
-      "[outa]",
-      "-c:v",
-      "libx264",
-      "-preset",
-      "veryfast",
-      "-crf",
-      "20",
-      "-pix_fmt",
-      "yuv420p",
-      "-c:a",
-      "aac",
-      "-b:a",
-      "192k",
-      "-movflags",
-      "+faststart",
-      path.basename(outMp4),
-    ],
-      { cwd: path.resolve(rendersDir), maxBuffer: 40 * 1024 * 1024 }
-    );
+    if (clipPaths.length <= MERGE_BATCH_SIZE) {
+      await runNormalizeConcat(clipPaths, outMp4, targetW, targetH);
+    } else {
+      // Stage 1: bounded batches → uniform normalized intermediates
+      for (let start = 0, idx = 0; start < clipPaths.length; start += MERGE_BATCH_SIZE, idx++) {
+        const batch = clipPaths.slice(start, start + MERGE_BATCH_SIZE);
+        const inter = path.join(rendersDir, `_merge_batch_${idx}.mp4`);
+        await runNormalizeConcat(batch, inter, targetW, targetH);
+        intermediates.push(inter);
+      }
+
+      // Stage 2: all intermediates share identical codec params, so a
+      // demuxer concat with -c copy finishes the merge without re-encoding.
+      const listFile = path.join(rendersDir, "_merge_list.txt");
+      fs.writeFileSync(
+        listFile,
+        intermediates.map((f) => `file '${path.basename(f)}'`).join("\n") + "\n",
+        "utf8"
+      );
+      try {
+        await execFileAsync(
+          getFfmpegBin(),
+          [
+            "-y",
+            "-f",
+            "concat",
+            "-safe",
+            "0",
+            "-i",
+            path.basename(listFile),
+            "-c",
+            "copy",
+            "-movflags",
+            "+faststart",
+            path.basename(outMp4),
+          ],
+          { cwd: path.resolve(rendersDir), maxBuffer: 40 * 1024 * 1024 }
+        );
+      } finally {
+        fs.rmSync(listFile, { force: true });
+      }
+    }
   } catch (err) {
     throw formatFfmpegError(err);
+  } finally {
+    for (const f of intermediates) fs.rmSync(f, { force: true });
   }
 
   const mergedInfo = await getMediaInfo(outMp4);

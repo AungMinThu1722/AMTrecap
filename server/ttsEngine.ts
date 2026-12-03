@@ -195,7 +195,8 @@ export async function generateTtsAudio(
   const rateStr = ratePct >= 0 ? `+${ratePct}%` : `${ratePct}%`;
 
   let lastError: unknown;
-  for (let attempt = 0; attempt < 2; attempt++) {
+  const MAX_ATTEMPTS = 3;
+  for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
     const tempDir = path.join(
       outDir,
       `edge_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`
@@ -254,7 +255,9 @@ export async function generateTtsAudio(
       } catch {
         // ignore close errors
       }
-      await new Promise((r) => setTimeout(r, 600));
+      await new Promise((r) =>
+        setTimeout(r, attempt < MAX_ATTEMPTS - 1 ? 600 * (attempt + 1) : 0)
+      );
     } finally {
       try {
         tts.close();

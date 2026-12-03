@@ -37,7 +37,7 @@ export default function App() {
   const [activeProcess, setActiveProcess] = useState<ActiveProcess>(null);
   const [busyMessage, setBusyMessage] = useState<string>("");
   const [errorMessage, setErrorMessage] = useState<string>("");
-  const [ttsGeneratingId, setTtsGeneratingId] = useState<number | null>(null);
+  const [ttsGeneratingIds, setTtsGeneratingIds] = useState<number[]>([]);
   const [renderingId, setRenderingId] = useState<number | null>(null);
   const [isMerging, setIsMerging] = useState(false);
   const [failedTtsMap, setFailedTtsMap] = useState<Record<number, string>>({});
@@ -52,8 +52,33 @@ export default function App() {
     clipCount: number;
   } | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const abortControllerRef = useRef<AbortController | null>(null);
+  const abortControllersRef = useRef<Set<AbortController>>(new Set());
   const cancelBatchRef = useRef<boolean>(false);
+
+  // Resume the last active job after a page reload / server update
+  useEffect(() => {
+    const savedId = localStorage.getItem("kg_last_job");
+    if (!savedId) return;
+    let cancelled = false;
+    fetch(`/api/job/${savedId}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (cancelled || !d?.job) {
+          if (!d) localStorage.removeItem("kg_last_job");
+          return;
+        }
+        setJob(d.job);
+        setParts(Array.isArray(d.parts) ? d.parts : []);
+        setMergedVideo(d.merged || null);
+        setLogoUrl(d.job.logoUrl || null);
+        setBgmFilename(d.job.bgmFilename || null);
+        setActiveTab(d.parts?.length ? "sync" : "studio");
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
     fetch("/api/voices")
@@ -104,7 +129,7 @@ export default function App() {
     timeoutLabel: string
   ): Promise<Response> => {
     const controller = new AbortController();
-    abortControllerRef.current = controller;
+    abortControllersRef.current.add(controller);
     let timedOut = false;
     const timer = window.setTimeout(() => {
       timedOut = true;
@@ -129,19 +154,17 @@ export default function App() {
       throw err;
     } finally {
       window.clearTimeout(timer);
-      if (abortControllerRef.current === controller) {
-        abortControllerRef.current = null;
-      }
+      abortControllersRef.current.delete(controller);
     }
   };
 
   const handleStopProcess = () => {
     cancelBatchRef.current = true;
-    abortControllerRef.current?.abort();
-    abortControllerRef.current = null;
+    for (const c of abortControllersRef.current) c.abort();
+    abortControllersRef.current.clear();
     setActiveProcess(null);
     setBusyMessage("");
-    setTtsGeneratingId(null);
+    setTtsGeneratingIds([]);
     setRenderingId(null);
     setIsMerging(false);
     setErrorMessage("Process stopped manually. You can retry or continue from the remaining parts.");
@@ -150,12 +173,13 @@ export default function App() {
   const handleResetAndReturnHome = async () => {
     const jobToDelete = job?.jobId;
     cancelBatchRef.current = true;
-    abortControllerRef.current?.abort();
-    abortControllerRef.current = null;
+    for (const c of abortControllersRef.current) c.abort();
+    abortControllersRef.current.clear();
+    localStorage.removeItem("kg_last_job");
 
     setActiveProcess(null);
     setBusyMessage("");
-    setTtsGeneratingId(null);
+    setTtsGeneratingIds([]);
     setRenderingId(null);
     setIsMerging(false);
     setErrorMessage("");
@@ -210,6 +234,7 @@ export default function App() {
       if (!res.ok) throw new Error(data.error || "Upload failed");
       const prevJobId = job?.jobId;
       setJob(data);
+      localStorage.setItem("kg_last_job", data.jobId);
       setParts([]);
       setFailedTtsMap({});
       setFailedRenderMap({});
@@ -246,6 +271,7 @@ export default function App() {
       if (!res.ok) throw new Error(data.error || "Failed to create sample clip");
       const prevJobId = job?.jobId;
       setJob(data);
+      localStorage.setItem("kg_last_job", data.jobId);
       setParts([]);
       setFailedTtsMap({});
       setFailedRenderMap({});
@@ -483,7 +509,9 @@ export default function App() {
     force = false
   ): Promise<{ ok: boolean; cancelled?: boolean; error?: string }> => {
     if (!job) return { ok: false, error: "No active job" };
-    setTtsGeneratingId(part.id);
+    setTtsGeneratingIds((prev) =>
+      prev.includes(part.id) ? prev : [...prev, part.id]
+    );
     try {
       const res = await runCancellableFetch(
         `/api/tts-part/${job.jobId}/${part.id}`,
@@ -499,7 +527,7 @@ export default function App() {
             force,
           }),
         },
-        45000,
+        90000,
         `Part #${part.id} Edge TTS`
       );
       const data = await res.json();
@@ -520,7 +548,7 @@ export default function App() {
       setFailedTtsMap((prev) => ({ ...prev, [part.id]: msg }));
       return { ok: false, error: msg };
     } finally {
-      setTtsGeneratingId(null);
+      setTtsGeneratingIds((prev) => prev.filter((id) => id !== part.id));
     }
   };
 
@@ -540,27 +568,45 @@ export default function App() {
     }
   };
 
-  const runTtsBatch = async (targetParts: DialoguePart[], labelPrefix: string) => {
+  const runTtsBatch = async (
+    targetParts: DialoguePart[],
+    labelPrefix: string,
+    workerCount: number
+  ) => {
     if (!job || targetParts.length === 0) return;
     setErrorMessage("");
     cancelBatchRef.current = false;
     setActiveProcess("tts_all");
     const failedIds: number[] = [];
+    const total = targetParts.length;
+    const workerTotal = Math.max(1, Math.min(6, workerCount));
+    let cursor = 0;
+    let doneCount = 0;
 
-    for (let i = 0; i < targetParts.length; i++) {
-      if (cancelBatchRef.current) break;
-      const p = targetParts[i];
-      setBusyMessage(
-        `${labelPrefix} (${i + 1}/${targetParts.length} · Part #${p.id})${
-          failedIds.length > 0 ? ` · ${failedIds.length} failed so far` : ""
-        }...`
-      );
-      const res = await runSingleTtsPart(p, false);
-      if (res.cancelled || cancelBatchRef.current) break;
-      if (!res.ok) {
-        failedIds.push(p.id);
+    const summary = () =>
+      `${failedIds.length > 0 ? ` · ${failedIds.length} failed` : ""}`;
+
+    const runWorker = async () => {
+      while (!cancelBatchRef.current) {
+        const idx = cursor++;
+        if (idx >= total) break;
+        const p = targetParts[idx];
+        setBusyMessage(
+          `${labelPrefix} (${doneCount + 1}/${total} · Part #${p.id} · ${workerTotal} workers)${summary()}...`
+        );
+        const res = await runSingleTtsPart(p, false);
+        doneCount++;
+        if (res.cancelled || cancelBatchRef.current) break;
+        if (!res.ok) failedIds.push(p.id);
+        setBusyMessage(
+          `${labelPrefix} (${doneCount}/${total} · ${workerTotal} workers)${summary()}...`
+        );
       }
-    }
+    };
+
+    await Promise.all(
+      Array.from({ length: Math.min(workerTotal, total) }, () => runWorker())
+    );
 
     const wasCancelled = cancelBatchRef.current;
     setActiveProcess(null);
@@ -574,18 +620,18 @@ export default function App() {
     }
   };
 
-  const handleGenerateAllTts = async () => {
+  const handleGenerateAllTts = async (workerCount: number) => {
     const eligible = parts.filter((p) => {
       const text = (p.translatedText || p.sourceText || "").trim();
       return !p.useOriginalSound && text && !text.includes("(No speech");
     });
-    await runTtsBatch(eligible, "Generating Edge TTS");
+    await runTtsBatch(eligible, "Generating Edge TTS", workerCount);
   };
 
-  const handleRetryFailedTts = async () => {
+  const handleRetryFailedTts = async (workerCount: number) => {
     const failedSet = new Set(Object.keys(failedTtsMap).map(Number));
     const failedList = parts.filter((p) => failedSet.has(p.id));
-    await runTtsBatch(failedList, "Retrying Failed TTS");
+    await runTtsBatch(failedList, "Retrying Failed TTS", workerCount);
   };
 
   const runSingleRenderPart = async (
@@ -921,7 +967,7 @@ export default function App() {
             resolution={settings.resolution}
             isBusy={Boolean(busyMessage)}
             activeProcess={activeProcess}
-            ttsGeneratingId={ttsGeneratingId}
+            ttsGeneratingIds={ttsGeneratingIds}
             renderingId={renderingId}
             isMerging={isMerging}
             failedTtsMap={failedTtsMap}

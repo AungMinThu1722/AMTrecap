@@ -38,7 +38,22 @@ export default defineConfig(() => {
       // Do not modify—file watching is disabled to prevent flickering during agent edits.
       hmr: process.env.DISABLE_HMR !== 'true',
       // Disable file watching when DISABLE_HMR is true to save CPU during agent edits.
-      watch: process.env.DISABLE_HMR === 'true' ? null : {},
+      // Ignore runtime output (workspace/) and env files: ffmpeg/TTS writes into
+      // workspace/ caused EBUSY watcher errors on Windows, and .env writes triggered
+      // full server restarts that reloaded open browser tabs and lost in-memory jobs.
+      watch:
+        process.env.DISABLE_HMR === 'true'
+          ? null
+          : {
+              ignored: [
+                '**/workspace/**',
+                '**/.env',
+                '**/.env.local',
+                '**/.env.*.local',
+                '**/node_modules/**',
+                '**/.git/**',
+              ],
+            },
     },
   };
 });
