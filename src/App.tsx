@@ -5,6 +5,7 @@ import {
   type DialoguePart,
   type StudioSettings,
   type VideoJobInfo,
+  type FontOption,
   type VoiceOption,
 } from "./types/studio";
 import { StudioPreview } from "./components/StudioPreview";
@@ -30,6 +31,7 @@ export default function App() {
   const [job, setJob] = useState<VideoJobInfo | null>(null);
   const [parts, setParts] = useState<DialoguePart[]>([]);
   const [voices, setVoices] = useState<VoiceOption[]>([]);
+  const [fonts, setFonts] = useState<FontOption[]>([]);
   const [settings, setSettings] = useState<StudioSettings>(DEFAULT_SETTINGS);
   const [logoUrl, setLogoUrl] = useState<string | null>(null);
   const [bgmFilename, setBgmFilename] = useState<string | null>(null);
@@ -85,6 +87,13 @@ export default function App() {
       .then((r) => r.json())
       .then((d) => {
         if (Array.isArray(d.voices)) setVoices(d.voices);
+      })
+      .catch(() => {});
+
+    fetch("/api/fonts")
+      .then((r) => r.json())
+      .then((d) => {
+        if (Array.isArray(d) && d.length) setFonts(d);
       })
       .catch(() => {});
 
@@ -933,6 +942,7 @@ export default function App() {
               <SettingsSidebar
                 settings={settings}
                 voices={voices}
+                fonts={fonts}
                 hasJob={Boolean(job)}
                 isBusy={Boolean(busyMessage)}
                 onUpdateSetting={updateSetting}

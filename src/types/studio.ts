@@ -24,7 +24,7 @@ export interface StudioSettings {
   subOverBlur: boolean;
   autoFontSize: boolean;
   manualFontSize: number;
-  fontName: "Noto Sans Myanmar" | "Noto Serif Myanmar";
+  fontName: string;
   textColor: string;
   strokeColor: string;
   strokeWidth: number;
@@ -130,6 +130,13 @@ export interface VideoJobInfo {
   height: number;
   duration: number;
   videoUrl: string;
+}
+
+export interface FontOption {
+  value: string;
+  label: string;
+  builtin?: boolean;
+  url?: string;
 }
 
 export interface VoiceOption {

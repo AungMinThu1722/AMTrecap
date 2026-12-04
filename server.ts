@@ -34,6 +34,8 @@ import {
   renderDubbedClip,
   transcribePartsParallel,
 } from "./server/videoProcessor.ts";
+import { computeUnifiedSubtitleFontSize } from "./server/subtitleGen.ts";
+import { listFonts } from "./server/fontRegistry.ts";
 
 dotenv.config();
 loadLocalEnvFiles();
@@ -75,6 +77,23 @@ function computeBgmOffsetSec(job: VideoJob, part: DialoguePart): number {
     offset += clipDurationSec(p);
   }
   return offset;
+}
+
+// One font size for the whole video: the largest size at which EVERY cue of
+// EVERY part still wraps to at most two lines. Computed per render request
+// (cheap: pure string math) so all clips — old and new — agree.
+function computeJobSubtitleFontSize(job: VideoJob, settings: StudioSettings): number {
+  const boxW = Math.max(160, Math.round(job.width * (settings.blurW / 100)));
+  const boxH = Math.max(80, Math.round(job.height * (settings.blurH / 100)));
+  const texts = job.parts.map((p) => p.translatedText || p.sourceText || "");
+  return computeUnifiedSubtitleFontSize({
+    texts,
+    boxWidth: boxW,
+    boxHeight: boxH,
+    videoWidth: job.width,
+    autoFontSize: settings.autoFontSize,
+    manualFontSize: settings.manualFontSize,
+  });
 }
 
 // ---- Auto-save / resume -------------------------------------------------
@@ -221,6 +240,11 @@ async function startServer() {
   });
 
   // Voices list
+  // Available subtitle fonts: built-ins + files in server/fonts/
+  app.get("/api/fonts", (_req, res) => {
+    res.json(listFonts());
+  });
+
   app.get("/api/voices", (_req, res) => {
     res.json({ voices: AVAILABLE_VOICES });
   });
@@ -889,6 +913,9 @@ async function startServer() {
           `[render] job=${jobId} part #${part.id}: BGM resumes at ${bgmOffsetSec.toFixed(1)}s`
         );
       }
+      const subtitleFontSize = settings.enableSubtitles
+        ? computeJobSubtitleFontSize(job, settings)
+        : undefined;
       const { syncInfo } = await renderDubbedClip(
         job.videoPath,
         part,
@@ -898,7 +925,8 @@ async function startServer() {
         job.height,
         job.logoPath,
         job.bgmPath,
-        bgmOffsetSec
+        bgmOffsetSec,
+        subtitleFontSize
       );
 
       part.syncInfo = syncInfo;

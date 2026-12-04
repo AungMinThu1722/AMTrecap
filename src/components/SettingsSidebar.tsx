@@ -5,6 +5,7 @@ import {
 } from "lucide-react";
 import type {
   AspectRatioKey,
+  FontOption,
   OutputResolution,
   StudioSettings,
   VoiceOption,
@@ -13,6 +14,7 @@ import type {
 interface SettingsSidebarProps {
   settings: StudioSettings;
   voices: VoiceOption[];
+  fonts?: FontOption[];
   hasJob: boolean;
   isBusy: boolean;
   onUpdateSetting: <K extends keyof StudioSettings>(
@@ -36,6 +38,7 @@ type SectionTab = "canvas" | "voice" | "style" | "fairuse";
 export function SettingsSidebar({
   settings,
   voices,
+  fonts = [],
   hasJob,
   isBusy,
   onUpdateSetting,
@@ -48,6 +51,21 @@ export function SettingsSidebar({
   const [section, setSection] = useState<SectionTab>("canvas");
   const [blurTab, setBlurTab] = useState<"main" | "logo">("main");
   const [samplingVoice, setSamplingVoice] = useState(false);
+
+  // Server-provided fonts (built-ins + server/fonts/*.ttf). Keep the current
+  // selection visible even if the file was removed from the folder.
+  const fontOptions: FontOption[] = (() => {
+    const list = fonts.length
+      ? fonts
+      : [
+          { value: "Noto Sans Myanmar", label: "Noto Sans Myanmar (Clean)", builtin: true },
+          { value: "Noto Serif Myanmar", label: "Noto Serif Myanmar (Drama)", builtin: true },
+        ];
+    if (!list.some((f) => f.value === settings.fontName)) {
+      return [{ value: settings.fontName, label: settings.fontName }, ...list];
+    }
+    return list;
+  })();
 
   const handlePlaySample = async () => {
     setSamplingVoice(true);
@@ -561,16 +579,21 @@ export function SettingsSidebar({
                   <select
                     value={settings.fontName}
                     onChange={(e) =>
-                      onUpdateSetting(
-                        "fontName",
-                        e.target.value as StudioSettings["fontName"]
-                      )
+                      onUpdateSetting("fontName", e.target.value)
                     }
                     className="w-full bg-[#0B0F17] border border-slate-800 rounded-lg px-3 py-2 text-xs text-slate-200"
                   >
-                    <option value="Noto Sans Myanmar">Noto Sans Myanmar (Clean)</option>
-                    <option value="Noto Serif Myanmar">Noto Serif Myanmar (Drama)</option>
+                    {fontOptions.map((f) => (
+                      <option key={f.value} value={f.value}>
+                        {f.label}
+                      </option>
+                    ))}
                   </select>
+                  <p className="text-[10px] text-slate-500 mt-1">
+                    {fonts.length > 2
+                      ? `${fonts.length} fonts available — drop new .ttf files into server/fonts/`
+                      : "Fonts load from server/fonts/"}
+                  </p>
                 </div>
 
                 <div className="grid grid-cols-2 gap-3">

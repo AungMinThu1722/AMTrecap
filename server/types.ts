@@ -24,7 +24,7 @@ export interface StudioSettings {
   subOverBlur: boolean;
   autoFontSize: boolean;
   manualFontSize: number; // 20 - 64
-  fontName: "Noto Sans Myanmar" | "Noto Serif Myanmar";
+  fontName: string;
   textColor: string;
   strokeColor: string;
   strokeWidth: number;

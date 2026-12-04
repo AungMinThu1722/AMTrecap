@@ -4,6 +4,7 @@ import fs from "fs";
 import path from "path";
 import { getMediaInfo, generateTtsAudio } from "./ttsEngine.ts";
 import { createAssSubtitle, createWatermarkAss } from "./subtitleGen.ts";
+import { getFontsDir } from "./fontRegistry.ts";
 import { transcribeAudioChunk } from "./geminiService.ts";
 import { formatFfmpegError, getFfmpegBin, getFfprobeBin } from "./ffmpegPath.ts";
 import type { AspectRatioKey, DialoguePart, OutputResolution, StudioSettings } from "./types.ts";
@@ -375,7 +376,9 @@ export async function renderDubbedClip(
   sourceHeight: number,
   logoPath?: string,
   bgmPath?: string,
-  bgmOffsetSec = 0
+  bgmOffsetSec = 0,
+  /** Job-wide unified subtitle size so every clip uses the same font size. */
+  subtitleFontSize?: number
 ): Promise<{
   outputPath: string;
   syncInfo: DialoguePart["syncInfo"];
@@ -543,6 +546,7 @@ export async function renderDubbedClip(
       subOverBlur: settings.subOverBlur,
       autoFontSize: settings.autoFontSize,
       manualFontSize: settings.manualFontSize,
+      forcedFontSize: subtitleFontSize,
       fontName: settings.fontName,
       textColor: settings.textColor,
       strokeColor: settings.strokeColor,
@@ -761,15 +765,20 @@ export async function renderDubbedClip(
     currentLabel = "after_logo";
   }
 
-  // Burn-in Faint Text Watermark
+  // Burn-in Faint Text Watermark.
+  // The ffmpeg command runs with cwd=rendersDir, so a relative fontsdir
+  // avoids Windows drive-letter colons (D:) that break filter parsing.
+  const relFontsDir = path.relative(path.resolve(rendersDir), getFontsDir())
+    .replace(/\\/g, "/");
+  const fontsDirOpt = `:fontsdir=${relFontsDir.replace(/ /g, "\\ ")}`;
   if (settings.enableWatermark && settings.watermarkText?.trim() && fs.existsSync(wmAss)) {
-    filterParts.push(`[${currentLabel}]ass=${path.basename(wmAss)}[after_wm]`);
+    filterParts.push(`[${currentLabel}]ass=${path.basename(wmAss)}${fontsDirOpt}[after_wm]`);
     currentLabel = "after_wm";
   }
 
   // Burn-in Auto-Scaled or Manual ASS Subtitles
   if (hasSpeech && settings.enableSubtitles && fs.existsSync(subAss)) {
-    filterParts.push(`[${currentLabel}]ass=${path.basename(subAss)}[outv]`);
+    filterParts.push(`[${currentLabel}]ass=${path.basename(subAss)}${fontsDirOpt}[outv]`);
     currentLabel = "outv";
   }
 
