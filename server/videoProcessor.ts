@@ -692,8 +692,19 @@ export async function renderDubbedClip(
         } else {
           const frames = Math.max(15, Math.round(seg.dur * 30));
           const safeStart = Math.max(0.02, Math.min(seg.frameAt, Math.max(0.02, scaledVideoDur - 0.1)));
+          // zoompan converts its crop x/y to int (truncation) AND aligns them
+          // down to whole chroma blocks: for yuv420p `x &= ~1`, i.e. up to 2
+          // input pixels of jump per frame. When the input is at output
+          // resolution that is a visible ±1..2px shiver on the frozen frame.
+          // Two mitigations: feed zoompan yuv444p (log2_chroma=0 removes the
+          // even-align step, leaving only the <=1px truncation) and upscale
+          // the single frozen frame first so 1 input px is a fraction of an
+          // output px (one frame, so the upscale is cheap).
+          const zoomUp = Math.max(2, Math.min(8, Math.floor(8192 / Math.max(outW, outH))));
+          const bigW = ensureEven(outW * zoomUp);
+          const bigH = ensureEven(outH * zoomUp);
           filterParts.push(
-            `[fz_in_${i}]trim=start=${safeStart.toFixed(3)},setpts=PTS-STARTPTS,trim=start_frame=0:end_frame=1,zoompan=z='1+${zoomDelta.toFixed(3)}*min(1\\,on/${frames})':x='(iw-iw/zoom)*${seg.fx}':y='(ih-ih/zoom)*${seg.fy}':d=${frames}:s=${outW}x${outH}:fps=30,setsar=1,format=yuv420p,setpts=PTS-STARTPTS[fz_out_${i}]`
+            `[fz_in_${i}]trim=start=${safeStart.toFixed(3)},setpts=PTS-STARTPTS,trim=start_frame=0:end_frame=1,scale=${bigW}:${bigH}:flags=lanczos,format=yuv444p,zoompan=z='1+${zoomDelta.toFixed(3)}*min(1\\,on/${frames})':x='(iw-iw/zoom)*${seg.fx}':y='(ih-ih/zoom)*${seg.fy}':d=${frames}:s=${outW}x${outH}:fps=30,setsar=1,format=yuv420p,setpts=PTS-STARTPTS[fz_out_${i}]`
           );
         }
         outLabels.push(`[fz_out_${i}]`);
