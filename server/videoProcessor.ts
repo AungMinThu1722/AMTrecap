@@ -346,6 +346,26 @@ export async function transcribePartsParallel(
   return results;
 }
 
+// Cached BGM durations (keyed by path + mtime) so per-clip offset math
+// never re-probes the same uploaded track for every one of hundreds of clips.
+const bgmDurationCache = new Map<string, number>();
+
+async function getBgmDuration(bgmFile: string): Promise<number> {
+  try {
+    const key = `${bgmFile}|${fs.statSync(bgmFile).mtimeMs}`;
+    const cached = bgmDurationCache.get(key);
+    if (cached !== undefined) return cached;
+    const { duration } = await getMediaInfo(bgmFile);
+    if (duration > 0) {
+      bgmDurationCache.set(key, duration);
+      return duration;
+    }
+    return 0;
+  } catch {
+    return 0;
+  }
+}
+
 export async function renderDubbedClip(
   videoPath: string,
   part: DialoguePart,
@@ -354,7 +374,8 @@ export async function renderDubbedClip(
   sourceWidth: number,
   sourceHeight: number,
   logoPath?: string,
-  bgmPath?: string
+  bgmPath?: string,
+  bgmOffsetSec = 0
 ): Promise<{
   outputPath: string;
   syncInfo: DialoguePart["syncInfo"];
@@ -725,10 +746,10 @@ export async function renderDubbedClip(
     inputArgs.push("-i", path.resolve(logoPath));
   }
 
-  const hasBgm = Boolean(bgmPath && fs.existsSync(bgmPath));
-  const bgmInputIdx = hasBgm ? nextInputIdx++ : -1;
-  if (hasBgm && bgmPath) {
-    inputArgs.push("-stream_loop", "-1", "-i", path.resolve(bgmPath));
+  const bgmResolved = bgmPath && fs.existsSync(bgmPath) ? path.resolve(bgmPath) : null;
+  const bgmInputIdx = bgmResolved ? nextInputIdx++ : -1;
+  if (bgmResolved) {
+    inputArgs.push("-stream_loop", "-1", "-i", bgmResolved);
   }
 
   if (hasLogo) {
@@ -754,10 +775,21 @@ export async function renderDubbedClip(
 
   // Audio mixing (TTS + optional BGM, or fallback original audio matched to video speed)
   let audioMap = "0:a?";
-  if (hasTtsFile && hasBgm) {
+  if (hasTtsFile && bgmResolved) {
     const bgmVol = Math.max(0.02, Math.min(1.0, settings.bgmVolume / 100));
+    let bgmChain = `[${bgmInputIdx}:a]volume=${bgmVol.toFixed(2)}`;
+    if (bgmOffsetSec > 0) {
+      // The song plays as one continuous track across the whole video: this
+      // clip picks the song up where all earlier clips left off (wrapping
+      // back to the start once the track runs out) instead of restarting
+      // from 0:00 on every clip. The BGM input is looped infinitely, so
+      // cutting it at the cumulative offset always has audio to play.
+      const bgmDur = await getBgmDuration(bgmResolved);
+      const startSec = bgmDur > 0 ? bgmOffsetSec % bgmDur : bgmOffsetSec;
+      bgmChain += `,atrim=start=${startSec.toFixed(3)},asetpts=PTS-STARTPTS`;
+    }
     filterParts.push(
-      `[${bgmInputIdx}:a]volume=${bgmVol.toFixed(2)}[bgm_low]`,
+      `${bgmChain}[bgm_low]`,
       `[${ttsInputIdx}:a][bgm_low]amix=inputs=2:duration=first:dropout_transition=2[outa]`
     );
     audioMap = "[outa]";

@@ -6,7 +6,7 @@ import crypto from "crypto";
 import dotenv from "dotenv";
 import { createServer as createViteServer } from "vite";
 
-import type { StudioSettings, VideoJob } from "./server/types.ts";
+import type { DialoguePart, StudioSettings, VideoJob } from "./server/types.ts";
 import {
   AVAILABLE_VOICES,
   generateTtsAudio,
@@ -55,6 +55,26 @@ function resolveConfinedPath(baseDir: string, ...segments: string[]): string {
     throw new Error("Invalid path boundary");
   }
   return resolved;
+}
+
+// BGM must play as one continuous track over the merged video: each clip
+// starts the song at the cumulative duration of every earlier clip (wrapping
+// once the track ends) instead of restarting it from 0:00 on each clip.
+// Actual rendered durations (syncInfo) are preferred so the offsets match
+// the real merged timeline exactly.
+function clipDurationSec(part: DialoguePart): number {
+  const actual = part.syncInfo?.finalDuration;
+  if (typeof actual === "number" && actual > 0) return actual;
+  return Math.max(0.5, part.end - part.start);
+}
+
+function computeBgmOffsetSec(job: VideoJob, part: DialoguePart): number {
+  let offset = 0;
+  for (const p of [...job.parts].sort((a, b) => a.id - b.id)) {
+    if (p.id === part.id) break;
+    offset += clipDurationSec(p);
+  }
+  return offset;
 }
 
 // ---- Auto-save / resume -------------------------------------------------
@@ -863,6 +883,12 @@ async function startServer() {
       }
 
       const rendersDir = resolveConfinedPath(job.jobDir, "renders");
+      const bgmOffsetSec = job.bgmPath ? computeBgmOffsetSec(job, part) : 0;
+      if (bgmOffsetSec > 0) {
+        console.log(
+          `[render] job=${jobId} part #${part.id}: BGM resumes at ${bgmOffsetSec.toFixed(1)}s`
+        );
+      }
       const { syncInfo } = await renderDubbedClip(
         job.videoPath,
         part,
@@ -871,7 +897,8 @@ async function startServer() {
         job.width,
         job.height,
         job.logoPath,
-        job.bgmPath
+        job.bgmPath,
+        bgmOffsetSec
       );
 
       part.syncInfo = syncInfo;
