@@ -96,7 +96,7 @@ export const DEFAULT_SETTINGS: StudioSettings = {
   logoY: 5,
   bgmVolume: 18,
   enableWatermark: false,
-  watermarkText: "@KG_Recap",
+  watermarkText: "@AMTrecap",
   watermarkOpacity: 25,
   watermarkSize: 28,
   watermarkX: 50,

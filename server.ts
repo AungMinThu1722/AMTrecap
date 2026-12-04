@@ -966,7 +966,7 @@ async function startServer() {
     }
 
     if (req.query.download === "1") {
-      res.download(filePath, `kg_recap_part_${idNum}.mp4`);
+      res.download(filePath, `amtrecap_part_${idNum}.mp4`);
     } else {
       res.sendFile(filePath);
     }
@@ -1038,7 +1038,7 @@ async function startServer() {
     }
 
     if (req.query.download === "1") {
-      res.download(filePath, "kg_recap_merged_full.mp4");
+      res.download(filePath, "amtrecap_merged_full.mp4");
     } else {
       res.sendFile(filePath);
     }
@@ -1060,7 +1060,7 @@ async function startServer() {
   }
 
   app.listen(PORT, "0.0.0.0", () => {
-    console.log(`KG Recap Studio running at http://0.0.0.0:${PORT}`);
+    console.log(`AMTrecap Studio running at http://0.0.0.0:${PORT}`);
   });
 }
 

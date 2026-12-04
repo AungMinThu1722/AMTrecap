@@ -791,7 +791,7 @@ export function SettingsSidebar({
                       type="text"
                       value={settings.watermarkText}
                       onChange={(e) => onUpdateSetting("watermarkText", e.target.value)}
-                      placeholder="e.g. @KG_Recap or မြန်မာစာတန်း..."
+                      placeholder="e.g. @AMTrecap or မြန်မာစာတန်း..."
                       className="w-full bg-[#0B0F17] border border-slate-800 focus:border-indigo-500 rounded-lg px-3 py-2 text-xs text-slate-100 outline-none"
                     />
                   </div>

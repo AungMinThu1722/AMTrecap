@@ -57,16 +57,22 @@ export default function App() {
   const abortControllersRef = useRef<Set<AbortController>>(new Set());
   const cancelBatchRef = useRef<boolean>(false);
 
-  // Resume the last active job after a page reload / server update
+  // Resume the last active job after a page reload / server update.
+  // Key renamed kg_last_job -> amt_last_job; old key still read once so an
+  // in-progress job survives the rebrand.
   useEffect(() => {
-    const savedId = localStorage.getItem("kg_last_job");
+    const savedId =
+      localStorage.getItem("amt_last_job") || localStorage.getItem("kg_last_job");
     if (!savedId) return;
     let cancelled = false;
     fetch(`/api/job/${savedId}`)
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => {
         if (cancelled || !d?.job) {
-          if (!d) localStorage.removeItem("kg_last_job");
+          if (!d) {
+            localStorage.removeItem("amt_last_job");
+            localStorage.removeItem("kg_last_job");
+          }
           return;
         }
         setJob(d.job);
@@ -184,6 +190,7 @@ export default function App() {
     cancelBatchRef.current = true;
     for (const c of abortControllersRef.current) c.abort();
     abortControllersRef.current.clear();
+    localStorage.removeItem("amt_last_job");
     localStorage.removeItem("kg_last_job");
 
     setActiveProcess(null);
@@ -243,7 +250,7 @@ export default function App() {
       if (!res.ok) throw new Error(data.error || "Upload failed");
       const prevJobId = job?.jobId;
       setJob(data);
-      localStorage.setItem("kg_last_job", data.jobId);
+      localStorage.setItem("amt_last_job", data.jobId);
       setParts([]);
       setFailedTtsMap({});
       setFailedRenderMap({});
@@ -280,7 +287,7 @@ export default function App() {
       if (!res.ok) throw new Error(data.error || "Failed to create sample clip");
       const prevJobId = job?.jobId;
       setJob(data);
-      localStorage.setItem("kg_last_job", data.jobId);
+      localStorage.setItem("amt_last_job", data.jobId);
       setParts([]);
       setFailedTtsMap({});
       setFailedRenderMap({});
@@ -795,8 +802,8 @@ export default function App() {
           }}
           className="text-sm sm:text-base font-bold tracking-tight text-slate-100 whitespace-nowrap shrink-0"
         >
-          <span className="sm:hidden">KG Recap</span>
-          <span className="hidden sm:inline">KG Recap Studio</span>
+          <span className="sm:hidden">AMTrecap</span>
+          <span className="hidden sm:inline">AMTrecap Studio</span>
         </a>
 
         <nav className="flex items-center gap-3 sm:gap-6 text-xs sm:text-sm font-medium overflow-x-auto">

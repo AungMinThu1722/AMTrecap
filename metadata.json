@@ -1,5 +1,5 @@
 {
-  "name": "KG Recap Studio",
+  "name": "AMTrecap Studio",
   "description": "AI Video Dubbing & Dialogue Recap Studio for Chinese-to-Myanmar localization with auto-silence splitting, dynamic subtitle scaling, and audio-video auto-sync.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
