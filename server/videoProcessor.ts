@@ -1083,7 +1083,15 @@ async function mapLimit<T, R>(
 
 async function probeClipForConcat(
   file: string
-): Promise<{ signature: string; duration: number; width: number; height: number }> {
+): Promise<{
+  signature: string;
+  videoSig: string;
+  audioSig: string;
+  hasAudio: boolean;
+  duration: number;
+  width: number;
+  height: number;
+}> {
   const { stdout } = await execFileAsync(
     getFfprobeBin(),
     [
@@ -1103,13 +1111,77 @@ async function probeClipForConcat(
     streams?: Array<{ codec_type?: string; width?: number; height?: number }>;
     format?: { duration?: string };
   };
-  const video = (data.streams ?? []).find((s) => s.codec_type === "video");
+  const streams = data.streams ?? [];
+  const video = streams.find((s) => s.codec_type === "video");
+  const audio = streams.find((s) => s.codec_type === "audio");
   return {
-    signature: JSON.stringify(data.streams ?? []),
+    signature: JSON.stringify(streams),
+    videoSig: JSON.stringify(video ?? null),
+    audioSig: JSON.stringify(audio ?? null),
+    hasAudio: Boolean(audio),
     duration: Number(data.format?.duration || 0),
     width: video?.width || 0,
     height: video?.height || 0,
   };
+}
+
+// Re-encode ONLY the audio of a clip to match the majority's audio params
+// (the video stream is copied, so this takes ~100ms instead of a full
+// re-encode). Used by tryStreamCopyConcat when every clip shares the same
+// video stream but audio sample rates differ (e.g. 24kHz Edge-TTS mixes vs
+// 48kHz clips that fell back to the source video's audio).
+async function normalizeClipAudio(
+  src: string,
+  out: string,
+  targetAudio: {
+    sample_rate?: string;
+    channels?: number;
+    channel_layout?: string;
+  } | null,
+  probe: { duration: number; hasAudio: boolean }
+): Promise<void> {
+  const opts = { maxBuffer: 4 * 1024 * 1024 };
+  if (!targetAudio) {
+    // Majority has no audio at all -> strip it from this clip.
+    await execFileAsync(
+      getFfmpegBin(),
+      ["-y", "-i", src, "-map", "0:v:0", "-c:v", "copy", "-movflags", "+faststart", out],
+      opts
+    );
+    return;
+  }
+  const sr = targetAudio.sample_rate || "48000";
+  const ch = String(targetAudio.channels || 1);
+  const layout =
+    targetAudio.channel_layout || (Number(ch) === 1 ? "mono" : "stereo");
+  if (probe.hasAudio) {
+    await execFileAsync(
+      getFfmpegBin(),
+      [
+        "-y", "-i", src,
+        "-map", "0:v:0", "-map", "0:a:0",
+        "-c:v", "copy", "-c:a", "aac",
+        "-ar", sr, "-ac", ch,
+        "-movflags", "+faststart", out,
+      ],
+      opts
+    );
+  } else {
+    // Clip is silent but the majority has audio -> add silence of the same length.
+    await execFileAsync(
+      getFfmpegBin(),
+      [
+        "-y", "-i", src,
+        "-f", "lavfi", "-i", `anullsrc=r=${sr}:cl=${layout}`,
+        "-map", "0:v:0", "-map", "1:a:0",
+        "-c:v", "copy", "-c:a", "aac",
+        "-ar", sr, "-ac", ch,
+        "-shortest",
+        "-movflags", "+faststart", out,
+      ],
+      opts
+    );
+  }
 }
 
 async function tryStreamCopyConcat(
@@ -1118,7 +1190,9 @@ async function tryStreamCopyConcat(
   rendersDir: string
 ): Promise<{ duration: number; clipCount: number } | { mixedDimensions: string } | null> {
   let attempted = false;
+  const tempFiles: string[] = [];
   try {
+    let paths = clipPaths;
     const probes = await mapLimit(clipPaths, 8, probeClipForConcat);
     const first = probes[0].signature;
     // Mixed stream params (resolution, fps, audio layout...) need the
@@ -1139,13 +1213,58 @@ async function tryStreamCopyConcat(
           .join(", ");
         return { mixedDimensions: summary };
       }
-      return null;
+      // Video streams are identical but audio params differ (typical:
+      // TTS clips at 24kHz vs original-audio clips at 48kHz). Re-encoding
+      // every clip just for that would take tens of minutes, so normalize
+      // ONLY the odd clips' audio (audio-only transcode) and stream-copy
+      // concat everything afterwards.
+      const vFirst = probes[0].videoSig;
+      if (!probes.every((p) => p.videoSig === vFirst)) {
+        return null; // video params differ too -> normalizing fallback
+      }
+      const audioCounts = new Map<string, number>();
+      for (const p of probes) {
+        audioCounts.set(p.audioSig, (audioCounts.get(p.audioSig) || 0) + 1);
+      }
+      let targetSig = "null";
+      let targetCount = -1;
+      for (const [sig, n] of audioCounts) {
+        if (n > targetCount) {
+          targetSig = sig;
+          targetCount = n;
+        }
+      }
+      const targetAudio =
+        targetSig === "null"
+          ? null
+          : (JSON.parse(targetSig) as {
+              sample_rate?: string;
+              channels?: number;
+              channel_layout?: string;
+            });
+      const oddIdx: number[] = [];
+      probes.forEach((p, i) => {
+        if (p.audioSig !== targetSig) oddIdx.push(i);
+      });
+      console.log(
+        `[merge] audio-only mismatch: normalizing ${oddIdx.length}/${probes.length} clip(s) to ${
+          targetAudio?.sample_rate ?? "no audio"
+        } before stream copy`
+      );
+      const fixed = await mapLimit(oddIdx, 4, async (i) => {
+        const out = path.join(rendersDir, `_merge_audiofix_${i}.mp4`);
+        await normalizeClipAudio(clipPaths[i], out, targetAudio, probes[i]);
+        tempFiles.push(out);
+        return { i, out };
+      });
+      const fixMap = new Map(fixed.map((f) => [f.i, f.out]));
+      paths = clipPaths.map((p, i) => fixMap.get(i) ?? p);
     }
 
     const listFile = path.join(rendersDir, "_merge_list.txt");
     fs.writeFileSync(
       listFile,
-      clipPaths
+      paths
         .map((f) => `file '${path.resolve(f).replace(/\\/g, "/")}'`)
         .join("\n") + "\n",
       "utf8"
@@ -1185,6 +1304,9 @@ async function tryStreamCopyConcat(
   } catch {
     if (attempted) fs.rmSync(outMp4, { force: true });
     return null;
+  } finally {
+    // Audio-normalized intermediates are only needed until concat finishes.
+    for (const f of tempFiles) fs.rmSync(f, { force: true });
   }
 }
 
@@ -1287,7 +1409,11 @@ export async function mergeRenderedClips(
 
   // Remove stale intermediates from a previously interrupted merge
   for (const f of fs.readdirSync(rendersDir)) {
-    if (f.startsWith("_merge_batch_") || f === "_merge_list.txt") {
+    if (
+      f.startsWith("_merge_batch_") ||
+      f.startsWith("_merge_audiofix_") ||
+      f === "_merge_list.txt"
+    ) {
       fs.rmSync(path.join(rendersDir, f), { force: true });
     }
   }
@@ -1317,9 +1443,13 @@ export async function mergeRenderedClips(
       await runNormalizeConcat(clipPaths, outMp4, targetW, targetH);
     } else {
       // Stage 1: bounded batches → uniform normalized intermediates
+      const batchTotal = Math.ceil(clipPaths.length / MERGE_BATCH_SIZE);
       for (let start = 0, idx = 0; start < clipPaths.length; start += MERGE_BATCH_SIZE, idx++) {
         const batch = clipPaths.slice(start, start + MERGE_BATCH_SIZE);
         const inter = path.join(rendersDir, `_merge_batch_${idx}.mp4`);
+        console.log(
+          `[merge] normalize batch ${idx + 1}/${batchTotal} (${batch.length} clips)`
+        );
         await runNormalizeConcat(batch, inter, targetW, targetH);
         intermediates.push(inter);
       }
