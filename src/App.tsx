@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { Loader2, AlertCircle, X, Square, Home, Trash2 } from "lucide-react";
 import {
   DEFAULT_SETTINGS,
+  isTtsEligible,
   type DialoguePart,
   type StudioSettings,
   type VideoJobInfo,
@@ -669,11 +670,13 @@ export default function App() {
   };
 
   const handleGenerateAllTts = async (workerCount: number) => {
-    const eligible = parts.filter((p) => {
-      const text = (p.translatedText || p.sourceText || "").trim();
-      return !p.useOriginalSound && text && !text.includes("(No speech");
-    });
+    const eligible = parts.filter((p) => isTtsEligible(p));
     await runTtsBatch(eligible, "Generating Edge TTS", workerCount);
+  };
+
+  const handleGenerateRemainingTts = async (workerCount: number) => {
+    const remaining = parts.filter((p) => isTtsEligible(p) && !p.ttsUrl);
+    await runTtsBatch(remaining, "Generating Remaining TTS", workerCount);
   };
 
   const handleRetryFailedTts = async (workerCount: number) => {
@@ -1058,6 +1061,7 @@ export default function App() {
             onUpdatePartVideoSpeed={handleUpdatePartVideoSpeed}
             onGenerateTtsPart={handleGenerateTtsPart}
             onGenerateAllTts={handleGenerateAllTts}
+            onGenerateRemainingTts={handleGenerateRemainingTts}
             onRetryFailedTts={handleRetryFailedTts}
             onRenderPart={handleRenderPart}
             onRenderAll={handleRenderAll}

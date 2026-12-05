@@ -992,7 +992,7 @@ export function SettingsSidebar({
             <div className="border-t border-slate-800/80 pt-4 flex items-center justify-between">
               <div>
                 <div className="text-sm font-medium text-slate-200">Video Border Frame</div>
-                <div className="text-xs text-slate-400">Manual color, thickness &amp; edge gap</div>
+                <div className="text-xs text-slate-400">Solid color or blurred (Prisma) frame, thickness &amp; edge gap</div>
               </div>
               <input
                 type="checkbox"
@@ -1004,6 +1004,27 @@ export function SettingsSidebar({
 
             {settings.enableBorder && (
               <div className="space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-slate-400">Border Style</span>
+                  <div className="flex items-center gap-1 p-1 bg-[#0B0F17] border border-slate-800 rounded-lg text-xs">
+                    {(["solid", "blur"] as const).map((s) => (
+                      <button
+                        key={s}
+                        type="button"
+                        onClick={() => onUpdateSetting("borderStyle", s)}
+                        className={`px-3 py-1 rounded font-medium transition-colors ${
+                          (settings.borderStyle ?? "solid") === s
+                            ? "bg-indigo-600 text-white"
+                            : "text-slate-400 hover:text-slate-200"
+                        }`}
+                      >
+                        {s === "solid" ? "Color" : "Blur"}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {(settings.borderStyle ?? "solid") === "solid" && (
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-slate-400">Border Color</span>
                   <div className="flex items-center gap-2">
@@ -1030,6 +1051,7 @@ export function SettingsSidebar({
                     />
                   </div>
                 </div>
+                )}
 
                 <div>
                   <div className="flex justify-between text-slate-400 mb-1">
@@ -1070,6 +1092,7 @@ export function SettingsSidebar({
                       onUpdateSetting("borderColor", "#E2E8F0");
                       onUpdateSetting("borderWidth", 6);
                       onUpdateSetting("borderGap", 14);
+                      onUpdateSetting("borderStyle", "solid");
                     }}
                     className="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-[11px] text-slate-300"
                   >

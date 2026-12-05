@@ -34,6 +34,7 @@ export interface StudioSettings {
   borderColor: string;
   borderWidth: number;
   borderGap: number;
+  borderStyle: "solid" | "blur";
   enableFreezeFrame: boolean;
   freezeInterval: number;
   freezeDuration: number;
@@ -85,6 +86,7 @@ export const DEFAULT_SETTINGS: StudioSettings = {
   borderColor: "#E2E8F0",
   borderWidth: 6,
   borderGap: 14,
+  borderStyle: "solid",
   enableFreezeFrame: false,
   freezeInterval: 6,
   freezeDuration: 1,
@@ -121,6 +123,14 @@ export interface DialoguePart {
     audioTempo: number;
     videoSpeed: number;
   };
+}
+
+// Parts that should receive Edge TTS: speech text present and no
+// original-sound opt-out. Shared by "Generate All" and "Generate Remaining".
+export function isTtsEligible(part: DialoguePart): boolean {
+  if (part.useOriginalSound) return false;
+  const text = (part.translatedText || part.sourceText || "").trim();
+  return Boolean(text) && !text.includes("(No speech");
 }
 
 export interface VideoJobInfo {

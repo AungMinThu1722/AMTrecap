@@ -5,6 +5,7 @@ import {
   Square, RotateCcw, AlertTriangle, Home
 } from "lucide-react";
 import type { DialoguePart, OutputResolution } from "../types/studio";
+import { isTtsEligible } from "../types/studio";
 import type { ActiveProcess } from "../App";
 
 interface MergedVideoInfo {
@@ -42,6 +43,7 @@ interface TranslationSyncViewProps {
   onUpdatePartVideoSpeed: (partId: number, speed: number | null) => void;
   onGenerateTtsPart: (partId: number) => Promise<void>;
   onGenerateAllTts: (workers: number) => Promise<void>;
+  onGenerateRemainingTts: (workers: number) => Promise<void>;
   onRetryFailedTts: (workers: number) => Promise<void>;
   onRenderPart: (partId: number) => Promise<void>;
   onRenderAll: (workers: number) => Promise<void>;
@@ -85,6 +87,7 @@ export function TranslationSyncView({
   onUpdatePartVideoSpeed,
   onGenerateTtsPart,
   onGenerateAllTts,
+  onGenerateRemainingTts,
   onRetryFailedTts,
   onRenderPart,
   onRenderAll,
@@ -182,6 +185,9 @@ export function TranslationSyncView({
 
   const renderedCount = parts.filter((p) => Boolean(p.renderedUrl)).length;
   const remainingCount = parts.length - renderedCount;
+  const ttsRemainingCount = parts.filter(
+    (p) => isTtsEligible(p) && !p.ttsUrl
+  ).length;
   const failedTtsCount = Object.keys(failedTtsMap).length;
   const failedRenderCount = Object.keys(failedRenderMap).length;
   const isRunningAny =
@@ -388,6 +394,18 @@ export function TranslationSyncView({
               >
                 <Volume2 className="w-3.5 h-3.5" />
                 Generate Edge TTS (All)
+              </button>
+            )}
+
+            {activeProcess !== "tts_all" && ttsRemainingCount > 0 && (
+              <button
+                type="button"
+                disabled={isRunningAny || ttsRemainingCount === 0}
+                onClick={() => onGenerateRemainingTts(ttsWorkers)}
+                className="px-3.5 py-2 rounded-lg bg-teal-600 hover:bg-teal-500 disabled:opacity-40 text-xs font-semibold text-white flex items-center gap-1.5 whitespace-nowrap"
+              >
+                <Volume2 className="w-3.5 h-3.5" />
+                {`Generate Remaining (${ttsRemainingCount})`}
               </button>
             )}
 

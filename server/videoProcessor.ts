@@ -730,10 +730,29 @@ export async function renderDubbedClip(
   if (settings.enableBorder) {
     const bw = Math.max(2, Math.round(settings.borderWidth || 6));
     const gap = Math.max(0, Math.min(Math.floor(Math.min(outW, outH) / 6), Math.round(settings.borderGap ?? 14)));
-    const rawColor = (settings.borderColor || "#E2E8F0").replace("#", "0x");
-    filterParts.push(
-      `[${currentLabel}]drawbox=x=${gap}:y=${gap}:w=iw-${gap * 2}:h=ih-${gap * 2}:color=${rawColor}@0.90:t=${bw}[after_border]`
-    );
+    if (settings.borderStyle === "blur") {
+      // CapCut "Prisma"-style frosted frame: the stroke itself is a heavily
+      // blurred copy of the video instead of a solid color.
+      //   blur_src -> downscale (~1/8) + gblur + upscale = smeared colors
+      //   mask     -> black frame, white rectangle outline (same geometry
+      //              as the solid drawbox), stamped onto the blur via
+      //              alphamerge, then composited back over the sharp video.
+      const smallW = Math.max(2, Math.floor(outW / 16) * 2);
+      const smallH = Math.max(2, Math.floor(outH / 16) * 2);
+      filterParts.push(
+        `[${currentLabel}]split=2[blur_base][blur_src];` +
+          `[blur_src]scale=${smallW}:${smallH}:flags=bilinear,gblur=sigma=12,eq=saturation=1.6:contrast=1.15,scale=${outW}:${outH}:flags=bilinear[blur_layer];` +
+          `color=c=black:s=${outW}x${outH}:r=30:d=${(finalDur + 1).toFixed(2)},format=gray,` +
+          `drawbox=x=${gap}:y=${gap}:w=iw-${gap * 2}:h=ih-${gap * 2}:color=white:t=${bw}:replace=1[blur_mask];` +
+          `[blur_layer][blur_mask]alphamerge[blur_ring];` +
+          `[blur_base][blur_ring]overlay=0:0:format=auto[after_border]`
+      );
+    } else {
+      const rawColor = (settings.borderColor || "#E2E8F0").replace("#", "0x");
+      filterParts.push(
+        `[${currentLabel}]drawbox=x=${gap}:y=${gap}:w=iw-${gap * 2}:h=ih-${gap * 2}:color=${rawColor}@0.90:t=${bw}[after_border]`
+      );
+    }
     currentLabel = "after_border";
   }
 

@@ -174,7 +174,7 @@ export function StudioPreview({
           />
 
           {/* Inset Video Border Frame Preview */}
-          {settings.enableBorder && (
+          {settings.enableBorder && (settings.borderStyle ?? "solid") === "solid" && (
             <div
               style={{
                 inset: `${Math.round((settings.borderGap ?? 14) * 0.3)}px`,
@@ -185,6 +185,28 @@ export function StudioPreview({
               className="absolute pointer-events-none rounded-sm opacity-90"
             />
           )}
+
+          {/* Frosted (Prisma) blur frame preview — four strips so the
+              backdrop-filter only blurs the stroke band, not the video */}
+          {settings.enableBorder && settings.borderStyle === "blur" && (() => {
+            const gap = Math.round((settings.borderGap ?? 14) * 0.3);
+            const bw = Math.max(2, Math.round((settings.borderWidth || 6) * 0.45));
+            const base = {
+              position: "absolute" as const,
+              pointerEvents: "none" as const,
+              backdropFilter: "blur(6px)",
+              WebkitBackdropFilter: "blur(6px)",
+              background: "rgba(255,255,255,0.10)",
+            };
+            return (
+              <>
+                <div style={{ ...base, top: gap, left: gap, right: gap, height: bw }} />
+                <div style={{ ...base, bottom: gap, left: gap, right: gap, height: bw }} />
+                <div style={{ ...base, top: gap + bw, bottom: gap + bw, left: gap, width: bw }} />
+                <div style={{ ...base, top: gap + bw, bottom: gap + bw, right: gap, width: bw }} />
+              </>
+            );
+          })()}
 
           {/* Independent Draggable Logo / Title Blur Box */}
           {settings.enableLogoBlur && (
