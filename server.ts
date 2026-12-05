@@ -36,6 +36,10 @@ import {
 } from "./server/videoProcessor.ts";
 import { computeUnifiedSubtitleFontSize } from "./server/subtitleGen.ts";
 import { listFonts } from "./server/fontRegistry.ts";
+import {
+  ensureBrowserPreview,
+  previewPathFor,
+} from "./server/previewTranscode.ts";
 
 dotenv.config();
 loadLocalEnvFiles();
@@ -209,6 +213,11 @@ async function startServer() {
 
   // Resume jobs saved to disk by a previous server run
   restorePersistedJobs();
+  // Sources Chromium can't decode (e.g. HEVC) get a background H.264
+  // preview so the in-app player works after a restart too
+  for (const job of JOBS.values()) {
+    void ensureBrowserPreview(job.jobDir, job.videoPath);
+  }
   // Auto-save: flush any in-memory job changes to job.json every 2s
   const saveTimer = setInterval(() => {
     for (const job of JOBS.values()) persistJob(job);
@@ -311,6 +320,9 @@ async function startServer() {
         parts: [],
       };
       JOBS.set(jobId, job);
+      // Kick a background H.264 preview if the source codec the browser
+      // can't play (HEVC etc.) - non-blocking
+      void ensureBrowserPreview(jobDir, videoPath);
 
       res.json({
         jobId,
@@ -466,7 +478,8 @@ async function startServer() {
     }
   );
 
-  // Stream uploaded source video
+  // Stream uploaded source video. Prefer the browser-playable H.264
+  // preview when the original codec (e.g. HEVC) can't play in <video>.
   app.get("/api/video/:jobId", (req, res) => {
     const { jobId } = req.params;
     if (!isValidJobId(jobId)) {
@@ -478,7 +491,9 @@ async function startServer() {
       res.status(404).json({ error: "Video not found" });
       return;
     }
-    res.sendFile(path.resolve(job.videoPath));
+    const preview = previewPathFor(job.jobDir);
+    const target = fs.existsSync(preview) ? preview : job.videoPath;
+    res.sendFile(path.resolve(target));
   });
 
   // Stream logo asset

@@ -1,4 +1,4 @@
-import React, { useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Upload, Film, Loader2 } from "lucide-react";
 import type { AspectRatioKey, StudioSettings, VideoJobInfo } from "../types/studio";
 import { colorPresetCss } from "../types/studio";
@@ -36,6 +36,35 @@ export function StudioPreview({
 }: StudioPreviewProps) {
   const frameRef = useRef<HTMLDivElement>(null);
   const [dragTarget, setDragTarget] = useState<"mainBlur" | "logoBlur" | "watermark" | null>(null);
+  // Sources the browser can't decode (HEVC) error out until the server's
+  // background H.264 preview lands - retry the same URL every 5s.
+  const [previewRetry, setPreviewRetry] = useState(0);
+  const [previewLoaded, setPreviewLoaded] = useState(false);
+  const previewRetryTimer = useRef<number | null>(null);
+  const previewUrl = job?.videoUrl ?? "";
+  useEffect(() => {
+    setPreviewRetry(0);
+    setPreviewLoaded(false);
+    return () => {
+      if (previewRetryTimer.current !== null) {
+        window.clearTimeout(previewRetryTimer.current);
+        previewRetryTimer.current = null;
+      }
+    };
+  }, [previewUrl]);
+  useEffect(() => {
+    if (previewRetry === 0) setPreviewLoaded(false);
+  }, [previewRetry]);
+  // Shared by onError and the "metadata loaded but no video track" case
+  // (Chromium silently falls back to audio-only for some codec/container
+  // combos instead of firing an error).
+  const schedulePreviewRetry = () => {
+    if (previewRetry >= 360 || previewRetryTimer.current !== null) return;
+    previewRetryTimer.current = window.setTimeout(() => {
+      previewRetryTimer.current = null;
+      setPreviewRetry((r) => r + 1);
+    }, 5000);
+  };
   const [previewSampleText, setPreviewSampleText] = useState(
     "မင်းဘာလို့ ငါ့နောက်ကို တောက်လျှောက် လိုက်နေတာလဲ!"
   );
@@ -167,8 +196,31 @@ export function StudioPreview({
         >
           <video
             key={job.videoUrl}
-            src={job.videoUrl}
+            src={
+              previewRetry > 0
+                ? `${previewUrl}${previewUrl.includes("?") ? "&" : "?"}r=${previewRetry}`
+                : previewUrl
+            }
             controls
+            onError={() => {
+              setPreviewLoaded(false);
+              schedulePreviewRetry();
+            }}
+            onLoadedMetadata={(e) => {
+              // videoWidth 0 = Chromium fell back to audio-only (codec it
+              // can't decode) -> keep retrying. A real video track means
+              // the preview is playable even before the user presses
+              // play (no autoplay), so hide the overlay right away.
+              if (e.currentTarget.videoWidth === 0) {
+                setPreviewLoaded(false);
+                schedulePreviewRetry();
+              } else {
+                setPreviewLoaded(true);
+              }
+            }}
+            onPlaying={(e) => {
+              if (e.currentTarget.videoWidth > 0) setPreviewLoaded(true);
+            }}
             style={{
               filter: colorPresetCss(
                 settings.colorPreset ?? "none",
@@ -179,6 +231,19 @@ export function StudioPreview({
               settings.fitMode === "fill" ? "object-cover" : "object-contain"
             } ${settings.mirrorVideo ? "-scale-x-100" : ""}`}
           />
+
+          {/* Shown only while the server-side H.264 preview is still
+              transcoding (browser can't decode the original codec) */}
+          {previewRetry > 0 && !previewLoaded && (
+            <div className="absolute inset-0 flex items-center justify-center bg-black/70 pointer-events-none">
+              <div className="text-center">
+                <div className="text-sm text-slate-200">Preparing browser preview…</div>
+                <div className="text-xs text-slate-400 mt-1">
+                  HEVC source → H.264 conversion running on server
+                </div>
+              </div>
+            </div>
+          )}
 
           {/* Inset Video Border Frame Preview — border-radius mirrors the
               render's rounded corners (~0.7x stroke width) */}
