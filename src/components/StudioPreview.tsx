@@ -1,6 +1,7 @@
 import React, { useRef, useState } from "react";
 import { Upload, Film, Loader2 } from "lucide-react";
 import type { AspectRatioKey, StudioSettings, VideoJobInfo } from "../types/studio";
+import { colorPresetCss } from "../types/studio";
 
 interface StudioPreviewProps {
   job: VideoJobInfo | null;
@@ -168,12 +169,19 @@ export function StudioPreview({
             key={job.videoUrl}
             src={job.videoUrl}
             controls
+            style={{
+              filter: colorPresetCss(
+                settings.colorPreset ?? "none",
+                settings.colorIntensity ?? 100
+              ),
+            }}
             className={`w-full h-full ${
               settings.fitMode === "fill" ? "object-cover" : "object-contain"
             } ${settings.mirrorVideo ? "-scale-x-100" : ""}`}
           />
 
-          {/* Inset Video Border Frame Preview */}
+          {/* Inset Video Border Frame Preview — border-radius mirrors the
+              render's rounded corners (~0.7x stroke width) */}
           {settings.enableBorder && (settings.borderStyle ?? "solid") === "solid" && (
             <div
               style={{
@@ -181,16 +189,19 @@ export function StudioPreview({
                 borderWidth: `${Math.max(1, Math.round((settings.borderWidth || 6) * 0.45))}px`,
                 borderColor: settings.borderColor,
                 borderStyle: "solid",
+                borderRadius: `${Math.max(2, Math.round((settings.borderWidth || 6) * 0.45 * 0.7))}px`,
               }}
-              className="absolute pointer-events-none rounded-sm opacity-90"
+              className="absolute pointer-events-none opacity-90"
             />
           )}
 
           {/* Frosted (Prisma) blur frame preview — four strips so the
-              backdrop-filter only blurs the stroke band, not the video */}
+              backdrop-filter only blurs the stroke band, not the video;
+              outer corners rounded, inner junctions stay flush */}
           {settings.enableBorder && settings.borderStyle === "blur" && (() => {
             const gap = Math.round((settings.borderGap ?? 14) * 0.3);
             const bw = Math.max(2, Math.round((settings.borderWidth || 6) * 0.45));
+            const r = Math.max(2, Math.round(bw * 0.7));
             const base = {
               position: "absolute" as const,
               pointerEvents: "none" as const,
@@ -200,8 +211,20 @@ export function StudioPreview({
             };
             return (
               <>
-                <div style={{ ...base, top: gap, left: gap, right: gap, height: bw }} />
-                <div style={{ ...base, bottom: gap, left: gap, right: gap, height: bw }} />
+                <div
+                  style={{
+                    ...base,
+                    top: gap, left: gap, right: gap, height: bw,
+                    borderRadius: `${r}px ${r}px 0 0`,
+                  }}
+                />
+                <div
+                  style={{
+                    ...base,
+                    bottom: gap, left: gap, right: gap, height: bw,
+                    borderRadius: `0 0 ${r}px ${r}px`,
+                  }}
+                />
                 <div style={{ ...base, top: gap + bw, bottom: gap + bw, left: gap, width: bw }} />
                 <div style={{ ...base, top: gap + bw, bottom: gap + bw, right: gap, width: bw }} />
               </>

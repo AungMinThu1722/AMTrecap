@@ -1,5 +1,6 @@
 export type AspectRatioKey = "9:16" | "3:4" | "16:9" | "1:1" | "4:5" | "original";
 export type OutputResolution = "480p" | "720p" | "1080p";
+export type ColorPreset = "none" | "vintage" | "warm" | "cool" | "punchy" | "matte" | "mono";
 
 export interface StudioSettings {
   aspectRatio: AspectRatioKey;
@@ -35,6 +36,8 @@ export interface StudioSettings {
   borderWidth: number;
   borderGap: number;
   borderStyle: "solid" | "blur";
+  colorPreset: ColorPreset;
+  colorIntensity: number; // 0 - 100
   enableFreezeFrame: boolean;
   freezeInterval: number;
   freezeDuration: number;
@@ -87,6 +90,8 @@ export const DEFAULT_SETTINGS: StudioSettings = {
   borderWidth: 6,
   borderGap: 14,
   borderStyle: "solid",
+  colorPreset: "none",
+  colorIntensity: 100,
   enableFreezeFrame: false,
   freezeInterval: 6,
   freezeDuration: 1,
@@ -104,6 +109,42 @@ export const DEFAULT_SETTINGS: StudioSettings = {
   watermarkX: 50,
   watermarkY: 48,
 };
+
+// UI list for the Color Grading picker. ffmpeg chains live in
+// server/videoProcessor.ts (COLOR_GRADE_PRESETS) under the same ids.
+export const COLOR_PRESETS: Array<{ id: ColorPreset; label: string }> = [
+  { id: "none", label: "None" },
+  { id: "vintage", label: "Vintage" },
+  { id: "warm", label: "Warm" },
+  { id: "cool", label: "Cool" },
+  { id: "punchy", label: "Punchy" },
+  { id: "matte", label: "Matte" },
+  { id: "mono", label: "B&W" },
+];
+
+// Approximate CSS mirror of the ffmpeg presets for the live preview.
+// intensity (0-100) interpolates every term toward its neutral value.
+export function colorPresetCss(preset: ColorPreset, intensity: number): string {
+  const t = Math.max(0, Math.min(100, intensity)) / 100;
+  if (preset === "none" || t <= 0) return "none";
+  const n = (v: number) => v.toFixed(3);
+  switch (preset) {
+    case "vintage":
+      return `sepia(${n(0.5 * t)}) saturate(${n(1 - 0.18 * t)}) contrast(${n(1 - 0.03 * t)}) brightness(${n(1 + 0.05 * t)})`;
+    case "warm":
+      return `sepia(${n(0.2 * t)}) saturate(${n(1 + 0.14 * t)}) brightness(${n(1 + 0.02 * t)})`;
+    case "cool":
+      return `hue-rotate(${n(-10 * t)}deg) saturate(${n(1 + 0.06 * t)}) brightness(${n(1 + 0.02 * t)})`;
+    case "punchy":
+      return `contrast(${n(1 + 0.22 * t)}) saturate(${n(1 + 0.25 * t)})`;
+    case "matte":
+      return `contrast(${n(1 - 0.07 * t)}) brightness(${n(1 + 0.06 * t)}) saturate(${n(1 - 0.13 * t)})`;
+    case "mono":
+      return `grayscale(${n(t)}) contrast(${n(1 + 0.08 * t)})`;
+    default:
+      return "none";
+  }
+}
 
 export interface DialoguePart {
   id: number;

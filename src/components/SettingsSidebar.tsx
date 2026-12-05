@@ -10,6 +10,7 @@ import type {
   StudioSettings,
   VoiceOption,
 } from "../types/studio";
+import { COLOR_PRESETS } from "../types/studio";
 
 interface SettingsSidebarProps {
   settings: StudioSettings;
@@ -1101,6 +1102,54 @@ export function SettingsSidebar({
                 </div>
               </div>
             )}
+
+            <div className="border-t border-slate-800/80 pt-4">
+              <div className="flex items-center justify-between">
+                <div>
+                  <div className="text-sm font-medium text-slate-200">Color Grading</div>
+                  <div className="text-xs text-slate-400">Preset look applied to footage &amp; preview</div>
+                </div>
+              </div>
+
+              <div className="mt-3 space-y-3">
+                <div className="flex items-center justify-start gap-1 flex-wrap p-1 bg-[#0B0F17] border border-slate-800 rounded-lg text-xs">
+                  {COLOR_PRESETS.map((p) => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => onUpdateSetting("colorPreset", p.id)}
+                      className={`px-2.5 py-1 rounded font-medium transition-colors ${
+                        (settings.colorPreset ?? "none") === p.id
+                          ? "bg-indigo-600 text-white"
+                          : "text-slate-400 hover:text-slate-200"
+                      }`}
+                    >
+                      {p.label}
+                    </button>
+                  ))}
+                </div>
+
+                {(settings.colorPreset ?? "none") !== "none" && (
+                  <div>
+                    <div className="flex justify-between text-slate-400 mb-1">
+                      <span>Intensity</span>
+                      <span className="font-mono tabular-nums text-slate-200">
+                        {settings.colorIntensity ?? 100}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={100}
+                      step={5}
+                      value={settings.colorIntensity ?? 100}
+                      onChange={(e) => onUpdateSetting("colorIntensity", Number(e.target.value))}
+                      className="w-full"
+                    />
+                  </div>
+                )}
+              </div>
+            </div>
           </div>
         )}
       </div>

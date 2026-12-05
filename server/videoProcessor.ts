@@ -351,6 +351,18 @@ export async function transcribePartsParallel(
 // never re-probes the same uploaded track for every one of hundreds of clips.
 const bgmDurationCache = new Map<string, number>();
 
+// Color grading presets (ffmpeg filter chains). Ids mirror COLOR_PRESETS in
+// src/types/studio.ts. Applied to the footage before logo/subtitles/border so
+// overlays stay clean; partial intensity blends graded vs original via `blend`.
+const COLOR_GRADE_PRESETS: Record<string, string> = {
+  vintage: "curves=r='0/0.06 1/0.94':g='0/0.04 1/0.93':b='0/0.11 1/0.86',eq=saturation=0.82:gamma=1.03",
+  warm: "colorbalance=rs=0.07:rm=0.05:rh=0.03:bs=-0.07:bm=-0.05,eq=saturation=1.12",
+  cool: "colorbalance=rs=-0.05:rm=-0.03:bs=0.07:bm=0.05,eq=saturation=1.05:brightness=0.01",
+  punchy: "eq=saturation=1.2,curves=all='0/0 0.25/0.19 0.75/0.83 1/1'",
+  matte: "curves=all='0/0.07 1/0.92',eq=saturation=0.88:contrast=0.95,colorbalance=bs=0.04:bm=0.03",
+  mono: "hue=s=0,eq=contrast=1.08",
+};
+
 async function getBgmDuration(bgmFile: string): Promise<number> {
   try {
     const key = `${bgmFile}|${fs.statSync(bgmFile).mtimeMs}`;
@@ -726,31 +738,64 @@ export async function renderDubbedClip(
     currentLabel = "after_tpad";
   }
 
-  // Video Border Frame (manual thickness, separation gap & color)
+  // Color Grading preset - feeds border/logo/subtitles so overlays stay
+  // clean. Full intensity runs the chain directly; partial intensity
+  // blends the graded result with the untouched original.
+  const gradeFilter = COLOR_GRADE_PRESETS[settings.colorPreset ?? "none"];
+  const gradeT = Math.max(0, Math.min(100, settings.colorIntensity ?? 100)) / 100;
+  if (gradeFilter && gradeT > 0.001) {
+    if (gradeT >= 0.999) {
+      filterParts.push(`[${currentLabel}]${gradeFilter}[after_grade]`);
+    } else {
+      const w = gradeT.toFixed(3);
+      filterParts.push(
+        `[${currentLabel}]split=2[g_base][g_fx];` +
+          `[g_fx]${gradeFilter}[g_grad];` +
+          `[g_base][g_grad]blend=all_expr='A*(1-${w})+B*${w}'[after_grade]`
+      );
+    }
+    currentLabel = "after_grade";
+  }
+
+  // Video Border Frame (manual thickness, separation gap & color/style).
+  // Both styles build the stroke as a rounded-rect mask: drawbox draws a
+  // sharp rectangle, then a light boxblur + hard threshold rounds every
+  // corner (outer frame edge + inner window edge) by ~0.7x the stroke
+  // width. The blur radius must stay below bw/2 or the thin ring gets
+  // blurred under the threshold and disappears.
   if (settings.enableBorder) {
     const bw = Math.max(2, Math.round(settings.borderWidth || 6));
     const gap = Math.max(0, Math.min(Math.floor(Math.min(outW, outH) / 6), Math.round(settings.borderGap ?? 14)));
+    const radius = Math.max(1, Math.min(12, Math.floor(bw * 0.7)));
+    const maskDur = (finalDur + 1).toFixed(2);
     if (settings.borderStyle === "blur") {
       // CapCut "Prisma"-style frosted frame: the stroke itself is a heavily
       // blurred copy of the video instead of a solid color.
       //   blur_src -> downscale (~1/8) + gblur + upscale = smeared colors
-      //   mask     -> black frame, white rectangle outline (same geometry
-      //              as the solid drawbox), stamped onto the blur via
-      //              alphamerge, then composited back over the sharp video.
+      //   mask     -> black frame, white rounded-rect outline, stamped onto
+      //              the blur via alphamerge, composited over sharp video.
       const smallW = Math.max(2, Math.floor(outW / 16) * 2);
       const smallH = Math.max(2, Math.floor(outH / 16) * 2);
       filterParts.push(
         `[${currentLabel}]split=2[blur_base][blur_src];` +
           `[blur_src]scale=${smallW}:${smallH}:flags=bilinear,gblur=sigma=12,eq=saturation=1.6:contrast=1.15,scale=${outW}:${outH}:flags=bilinear[blur_layer];` +
-          `color=c=black:s=${outW}x${outH}:r=30:d=${(finalDur + 1).toFixed(2)},format=gray,` +
-          `drawbox=x=${gap}:y=${gap}:w=iw-${gap * 2}:h=ih-${gap * 2}:color=white:t=${bw}:replace=1[blur_mask];` +
+          `color=c=black:s=${outW}x${outH}:r=30:d=${maskDur},format=yuv420p,` +
+          `drawbox=x=${gap}:y=${gap}:w=iw-${gap * 2}:h=ih-${gap * 2}:color=white:t=${bw}:replace=1,` +
+          `boxblur=${radius}:1,lutyuv=y='if(gt(val\\,128)\\,255\\,0)',format=gray[blur_mask];` +
           `[blur_layer][blur_mask]alphamerge[blur_ring];` +
           `[blur_base][blur_ring]overlay=0:0:format=auto[after_border]`
       );
     } else {
       const rawColor = (settings.borderColor || "#E2E8F0").replace("#", "0x");
+      // Solid color layer + rounded mask (0.9 alpha baked into the mask),
+      // replacing the old sharp-cornered drawbox.
       filterParts.push(
-        `[${currentLabel}]drawbox=x=${gap}:y=${gap}:w=iw-${gap * 2}:h=ih-${gap * 2}:color=${rawColor}@0.90:t=${bw}[after_border]`
+        `color=c=${rawColor}:s=${outW}x${outH}:r=30:d=${maskDur},format=yuv420p[border_col];` +
+          `color=c=black:s=${outW}x${outH}:r=30:d=${maskDur},format=yuv420p,` +
+          `drawbox=x=${gap}:y=${gap}:w=iw-${gap * 2}:h=ih-${gap * 2}:color=white:t=${bw}:replace=1,` +
+          `boxblur=${radius}:1,lutyuv=y='if(gt(val\\,128)\\,230\\,0)',format=gray[border_mask];` +
+          `[border_col][border_mask]alphamerge[border_ring];` +
+          `[${currentLabel}][border_ring]overlay=0:0:format=auto[after_border]`
       );
     }
     currentLabel = "after_border";

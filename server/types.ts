@@ -35,6 +35,8 @@ export interface StudioSettings {
   borderWidth: number;
   borderGap: number; // px 0 - 48
   borderStyle: "solid" | "blur"; // solid color stroke vs frosted video blur (Prisma)
+  colorPreset: "none" | "vintage" | "warm" | "cool" | "punchy" | "matte" | "mono";
+  colorIntensity: number; // 0 - 100
   enableFreezeFrame: boolean;
   freezeInterval: number; // seconds (4, 6, 10)
   freezeDuration: number; // seconds (1, 2, 3)
