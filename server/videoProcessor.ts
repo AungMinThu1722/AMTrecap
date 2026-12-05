@@ -1038,7 +1038,10 @@ async function hasAudioStream(filePath: string): Promise<boolean> {
 //      (re-encoding a 42-min / 335-clip job took ~36 min).
 //   2. Fallback — normalize+concat in bounded batches, then stream-copy the
 //      uniform intermediates together.
-const MERGE_BATCH_SIZE = 30;
+// Batch size kept small: one ffmpeg holds every batch's decoders + scale
+// filters in memory at once, and 30 inputs OOM-killed ffmpeg on a 7.8 GB
+// machine with ~2 GB free. 8 inputs keeps peak RSS roughly 4x lower.
+const MERGE_BATCH_SIZE = 8;
 
 async function mapLimit<T, R>(
   items: readonly T[],
@@ -1061,7 +1064,7 @@ async function mapLimit<T, R>(
 
 async function probeClipForConcat(
   file: string
-): Promise<{ signature: string; duration: number }> {
+): Promise<{ signature: string; duration: number; width: number; height: number }> {
   const { stdout } = await execFileAsync(
     getFfprobeBin(),
     [
@@ -1078,12 +1081,15 @@ async function probeClipForConcat(
     { maxBuffer: 4 * 1024 * 1024 }
   );
   const data = JSON.parse(stdout) as {
-    streams?: unknown[];
+    streams?: Array<{ codec_type?: string; width?: number; height?: number }>;
     format?: { duration?: string };
   };
+  const video = (data.streams ?? []).find((s) => s.codec_type === "video");
   return {
     signature: JSON.stringify(data.streams ?? []),
     duration: Number(data.format?.duration || 0),
+    width: video?.width || 0,
+    height: video?.height || 0,
   };
 }
 
@@ -1091,14 +1097,31 @@ async function tryStreamCopyConcat(
   clipPaths: string[],
   outMp4: string,
   rendersDir: string
-): Promise<{ duration: number; clipCount: number } | null> {
+): Promise<{ duration: number; clipCount: number } | { mixedDimensions: string } | null> {
   let attempted = false;
   try {
     const probes = await mapLimit(clipPaths, 8, probeClipForConcat);
     const first = probes[0].signature;
     // Mixed stream params (resolution, fps, audio layout...) need the
     // normalizing fallback instead of a raw stream copy.
-    if (!probes.every((p) => p.signature === first)) return null;
+    if (!probes.every((p) => p.signature === first)) {
+      // Mixed resolutions are refused instead of normalized: silently
+      // re-encoding the whole video adds black bars and takes tens of
+      // minutes. The caller must ask the user to re-render instead.
+      const dims = new Set(probes.map((p) => `${p.width}x${p.height}`));
+      if (dims.size > 1) {
+        const counts = new Map<string, number>();
+        for (const p of probes) {
+          const key = `${p.width}x${p.height}`;
+          counts.set(key, (counts.get(key) || 0) + 1);
+        }
+        const summary = [...counts.entries()]
+          .map(([dim, n]) => `${n} clip(s) at ${dim}`)
+          .join(", ");
+        return { mixedDimensions: summary };
+      }
+      return null;
+    }
 
     const listFile = path.join(rendersDir, "_merge_list.txt");
     fs.writeFileSync(
@@ -1252,6 +1275,12 @@ export async function mergeRenderedClips(
 
   // Fast path: identical stream params → stream-copy concat (seconds)
   const fast = await tryStreamCopyConcat(clipPaths, outMp4, rendersDir);
+  if (fast && "mixedDimensions" in fast) {
+    throw new Error(
+      `Merge blocked: rendered clips have mixed resolutions (${fast.mixedDimensions}). ` +
+        `Re-render the clips that differ (set the correct aspect ratio/resolution, then "Render All Clips") and merge again.`
+    );
+  }
   if (fast) {
     console.log(
       `[merge] fast path: ${fast.clipCount} clips joined by stream copy in ${fast.duration}s output`

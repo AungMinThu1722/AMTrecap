@@ -32,7 +32,15 @@ export default function App() {
   const [parts, setParts] = useState<DialoguePart[]>([]);
   const [voices, setVoices] = useState<VoiceOption[]>([]);
   const [fonts, setFonts] = useState<FontOption[]>([]);
-  const [settings, setSettings] = useState<StudioSettings>(DEFAULT_SETTINGS);
+  const [settings, setSettings] = useState<StudioSettings>(() => {
+    try {
+      const raw = localStorage.getItem("amt_settings");
+      if (raw) return { ...DEFAULT_SETTINGS, ...(JSON.parse(raw) as Partial<StudioSettings>) };
+    } catch {
+      // corrupted stored settings fall back to defaults
+    }
+    return DEFAULT_SETTINGS;
+  });
   const [logoUrl, setLogoUrl] = useState<string | null>(null);
   const [bgmFilename, setBgmFilename] = useState<string | null>(null);
 
@@ -56,6 +64,16 @@ export default function App() {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const abortControllersRef = useRef<Set<AbortController>>(new Set());
   const cancelBatchRef = useRef<boolean>(false);
+
+  // Persist settings across page reloads so aspect/resolution/font choices
+  // don't silently reset to defaults (keyed amt_settings; kg_ fallback read).
+  useEffect(() => {
+    try {
+      localStorage.setItem("amt_settings", JSON.stringify(settings));
+    } catch {
+      // storage unavailable — settings still work for this session
+    }
+  }, [settings]);
 
   // Resume the last active job after a page reload / server update.
   // Key renamed kg_last_job -> amt_last_job; old key still read once so an
@@ -134,6 +152,20 @@ export default function App() {
     key: K,
     value: StudioSettings[K]
   ) => {
+    // Changing aspect/resolution after clips were already rendered makes
+    // those clips stream-incompatible (merge would be blocked). Warn early
+    // so the user re-renders deliberately instead of discovering it later.
+    if (
+      (key === "aspectRatio" || key === "resolution") &&
+      settings[key] !== value &&
+      parts.some((p) => p.renderedUrl)
+    ) {
+      const renderedCount = parts.filter((p) => p.renderedUrl).length;
+      setErrorMessage(
+        `Aspect ratio/resolution changed: ${renderedCount} already-rendered clip(s) use the old setting and won't match. ` +
+          `Click "Render All Clips" with the new setting before merging, or merge will be blocked.`
+      );
+    }
     setSettings((prev) => ({ ...prev, [key]: value }));
   };
 
@@ -595,7 +627,7 @@ export default function App() {
     setActiveProcess("tts_all");
     const failedIds: number[] = [];
     const total = targetParts.length;
-    const workerTotal = Math.max(1, Math.min(6, workerCount));
+    const workerTotal = Math.max(1, Math.min(8, workerCount));
     let cursor = 0;
     let doneCount = 0;
 
@@ -711,27 +743,46 @@ export default function App() {
     }
   };
 
-  const runRenderBatch = async (targetParts: DialoguePart[], labelPrefix: string) => {
+  const runRenderBatch = async (
+    targetParts: DialoguePart[],
+    labelPrefix: string,
+    workerCount: number
+  ) => {
     if (!job || targetParts.length === 0) return;
     setErrorMessage("");
     cancelBatchRef.current = false;
     setActiveProcess("render_all");
     const failedIds: number[] = [];
+    const total = targetParts.length;
+    // Renders are local ffmpeg jobs (RAM/CPU bound) — cap at 4 workers.
+    const workerTotal = Math.max(1, Math.min(4, workerCount));
+    let cursor = 0;
+    let doneCount = 0;
 
-    for (let i = 0; i < targetParts.length; i++) {
-      if (cancelBatchRef.current) break;
-      const p = targetParts[i];
-      setBusyMessage(
-        `${labelPrefix} (${i + 1}/${targetParts.length} · Part #${p.id})${
-          failedIds.length > 0 ? ` · ${failedIds.length} failed so far` : ""
-        }...`
-      );
-      const res = await runSingleRenderPart(p);
-      if (res.cancelled || cancelBatchRef.current) break;
-      if (!res.ok) {
-        failedIds.push(p.id);
+    const summary = () =>
+      `${failedIds.length > 0 ? ` · ${failedIds.length} failed` : ""}`;
+
+    const runWorker = async () => {
+      while (!cancelBatchRef.current) {
+        const idx = cursor++;
+        if (idx >= total) break;
+        const p = targetParts[idx];
+        setBusyMessage(
+          `${labelPrefix} (${doneCount + 1}/${total} · Part #${p.id} · ${workerTotal} workers)${summary()}...`
+        );
+        const res = await runSingleRenderPart(p);
+        doneCount++;
+        if (res.cancelled || cancelBatchRef.current) break;
+        if (!res.ok) failedIds.push(p.id);
+        setBusyMessage(
+          `${labelPrefix} (${doneCount}/${total} · ${workerTotal} workers)${summary()}...`
+        );
       }
-    }
+    };
+
+    await Promise.all(
+      Array.from({ length: Math.min(workerTotal, total) }, () => runWorker())
+    );
 
     const wasCancelled = cancelBatchRef.current;
     setActiveProcess(null);
@@ -745,14 +796,19 @@ export default function App() {
     }
   };
 
-  const handleRenderAll = async () => {
-    await runRenderBatch(parts, "Rendering Clips");
+  const handleRenderAll = async (workerCount: number) => {
+    await runRenderBatch(parts, "Rendering Clips", workerCount);
   };
 
-  const handleRetryFailedRenders = async () => {
+  const handleRenderRemaining = async (workerCount: number) => {
+    const remaining = parts.filter((p) => !p.renderedUrl);
+    await runRenderBatch(remaining, "Rendering Remaining Clips", workerCount);
+  };
+
+  const handleRetryFailedRenders = async (workerCount: number) => {
     const failedSet = new Set(Object.keys(failedRenderMap).map(Number));
     const failedList = parts.filter((p) => failedSet.has(p.id));
-    await runRenderBatch(failedList, "Retrying Failed Clips");
+    await runRenderBatch(failedList, "Retrying Failed Clips", workerCount);
   };
 
   const handleMergeAll = async () => {
@@ -1005,6 +1061,7 @@ export default function App() {
             onRetryFailedTts={handleRetryFailedTts}
             onRenderPart={handleRenderPart}
             onRenderAll={handleRenderAll}
+            onRenderRemaining={handleRenderRemaining}
             onRetryFailedRenders={handleRetryFailedRenders}
             onMergeAll={handleMergeAll}
             onStopProcess={handleStopProcess}

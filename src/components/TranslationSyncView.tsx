@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   Play, Copy, ClipboardPaste, Sparkles, Download, CheckCircle2,
   Loader2, Check, Film, Volume2, Layers, VolumeX, MessageSquareText,
@@ -44,8 +44,9 @@ interface TranslationSyncViewProps {
   onGenerateAllTts: (workers: number) => Promise<void>;
   onRetryFailedTts: (workers: number) => Promise<void>;
   onRenderPart: (partId: number) => Promise<void>;
-  onRenderAll: () => Promise<void>;
-  onRetryFailedRenders: () => Promise<void>;
+  onRenderAll: (workers: number) => Promise<void>;
+  onRenderRemaining: (workers: number) => Promise<void>;
+  onRetryFailedRenders: (workers: number) => Promise<void>;
   onMergeAll: () => Promise<void>;
   onStopProcess: () => void;
   onReturnHome: () => void;
@@ -87,6 +88,7 @@ export function TranslationSyncView({
   onRetryFailedTts,
   onRenderPart,
   onRenderAll,
+  onRenderRemaining,
   onRetryFailedRenders,
   onMergeAll,
   onStopProcess,
@@ -95,7 +97,22 @@ export function TranslationSyncView({
   const [sourceLang, setSourceLang] = useState("zh");
   const [provider, setProvider] = useState<"auto" | "assemblyai" | "gemini">("auto");
   const [workers, setWorkers] = useState(3);
-  const [ttsWorkers, setTtsWorkers] = useState(3);
+  // TTS runs in the cloud, so higher concurrency is safe; renders are local
+  // ffmpeg jobs (RAM/CPU bound) and stop at 4. Both choices persist.
+  const [ttsWorkers, setTtsWorkers] = useState<number>(() => {
+    const v = Number(localStorage.getItem("amt_tts_workers"));
+    return Number.isInteger(v) && v >= 1 && v <= 8 ? v : 8;
+  });
+  const [renderWorkers, setRenderWorkers] = useState<number>(() => {
+    const v = Number(localStorage.getItem("amt_render_workers"));
+    return Number.isInteger(v) && v >= 1 && v <= 4 ? v : 4;
+  });
+  useEffect(() => {
+    localStorage.setItem("amt_tts_workers", String(ttsWorkers));
+  }, [ttsWorkers]);
+  useEffect(() => {
+    localStorage.setItem("amt_render_workers", String(renderWorkers));
+  }, [renderWorkers]);
   const [batchIdx, setBatchIdx] = useState(0);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [pasteOpen, setPasteOpen] = useState(false);
@@ -164,6 +181,7 @@ export function TranslationSyncView({
   };
 
   const renderedCount = parts.filter((p) => Boolean(p.renderedUrl)).length;
+  const remainingCount = parts.length - renderedCount;
   const failedTtsCount = Object.keys(failedTtsMap).length;
   const failedRenderCount = Object.keys(failedRenderMap).length;
   const isRunningAny =
@@ -336,7 +354,7 @@ export function TranslationSyncView({
             {activeProcess !== "tts_all" && (
               <div className="flex items-center gap-1 p-1 bg-[#0B0F17] border border-slate-800 rounded-lg text-xs">
                 <span className="px-1.5 text-slate-500 text-[11px]">TTS Workers</span>
-                {[1, 2, 3, 4].map((w) => (
+                {[1, 2, 3, 4, 5, 6, 7, 8].map((w) => (
                   <button
                     key={w}
                     type="button"
@@ -385,6 +403,26 @@ export function TranslationSyncView({
               </button>
             )}
 
+            {activeProcess !== "render_all" && (
+              <div className="flex items-center gap-1 p-1 bg-[#0B0F17] border border-slate-800 rounded-lg text-xs">
+                <span className="px-1.5 text-slate-500 text-[11px]">Render Workers</span>
+                {[1, 2, 3, 4].map((w) => (
+                  <button
+                    key={w}
+                    type="button"
+                    onClick={() => setRenderWorkers(w)}
+                    className={`px-2.5 py-1 rounded font-mono tabular-nums transition-colors ${
+                      renderWorkers === w
+                        ? "bg-emerald-600 text-white"
+                        : "text-slate-400 hover:text-slate-200"
+                    }`}
+                  >
+                    {w}
+                  </button>
+                ))}
+              </div>
+            )}
+
             {activeProcess === "render_all" ? (
               <button
                 type="button"
@@ -395,22 +433,35 @@ export function TranslationSyncView({
                 Stop Render
               </button>
             ) : (
-              <button
-                type="button"
-                disabled={isRunningAny || parts.length === 0}
-                onClick={onRenderAll}
-                className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-xs font-semibold text-white flex items-center gap-1.5 whitespace-nowrap"
-              >
-                <Film className="w-3.5 h-3.5" />
-                Render All Clips
-              </button>
+              <>
+                {remainingCount > 0 && (
+                  <button
+                    type="button"
+                    disabled={isRunningAny || remainingCount === 0}
+                    onClick={() => onRenderRemaining(renderWorkers)}
+                    className="px-3.5 py-2 rounded-lg bg-teal-600 hover:bg-teal-500 disabled:opacity-40 text-xs font-semibold text-white flex items-center gap-1.5 whitespace-nowrap"
+                  >
+                    <Film className="w-3.5 h-3.5" />
+                    {`Render Remaining (${remainingCount})`}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={isRunningAny || parts.length === 0}
+                  onClick={() => onRenderAll(renderWorkers)}
+                  className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-xs font-semibold text-white flex items-center gap-1.5 whitespace-nowrap"
+                >
+                  <Film className="w-3.5 h-3.5" />
+                  Render All Clips
+                </button>
+              </>
             )}
 
             {failedRenderCount > 0 && activeProcess !== "render_all" && (
               <button
                 type="button"
                 disabled={isRunningAny}
-                onClick={onRetryFailedRenders}
+                onClick={() => onRetryFailedRenders(renderWorkers)}
                 className="px-3.5 py-2 rounded-lg bg-orange-600 hover:bg-orange-500 disabled:opacity-40 text-xs font-semibold text-white flex items-center gap-1.5 whitespace-nowrap"
               >
                 <RotateCcw className="w-3.5 h-3.5" />

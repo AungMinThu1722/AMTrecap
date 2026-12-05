@@ -48,6 +48,19 @@ export function formatFfmpegError(err: unknown): Error {
   if (code === "ENOENT" || /spawn\s+(ffmpeg|ffprobe)\s+ENOENT/i.test(msg)) {
     return new Error(FFMPEG_INSTALL_HINT);
   }
+  if (err instanceof Error && msg.length > 600) {
+    // execFile errors embed the full command plus ffmpeg's \r progress
+    // spam; the real failure is at the very end. Keep the last few lines
+    // so the UI shows a readable error instead of thousands of chars.
+    const tail = msg
+      .slice(-1500)
+      .split(/\r\n|\r|\n/)
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .slice(-8)
+      .join("\n");
+    return new Error(`ffmpeg failed:\n${tail}`);
+  }
   return err instanceof Error ? err : new Error(msg);
 }
 
