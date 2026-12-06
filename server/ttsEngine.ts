@@ -220,7 +220,7 @@ export async function generateTtsAudio(
           });
           return result.audioFilePath;
         })(),
-        25000,
+        45000,
         "Edge TTS synthesis"
       );
 
@@ -250,21 +250,48 @@ export async function generateTtsAudio(
       throw new Error("Edge TTS generated an empty audio file.");
     } catch (err) {
       lastError = err;
+      const errMsg = err instanceof Error ? err.message : String(err);
+      const throttleLike =
+        /403|429|too many|rate|throttl|closed|timed out|ECONNRESET|ETIMEDOUT|socket/i.test(
+          errMsg
+        );
+      console.warn(
+        `[tts] attempt ${attempt + 1}/${MAX_ATTEMPTS} failed (voice=${resolvedVoice}, ${cleanText.length} chars): ${errMsg}`
+      );
       try {
         tts.close();
       } catch {
         // ignore close errors
       }
-      await new Promise((r) =>
-        setTimeout(r, attempt < MAX_ATTEMPTS - 1 ? 600 * (attempt + 1) : 0)
-      );
+      if (attempt < MAX_ATTEMPTS - 1) {
+        // Throttle-like errors get a longer, jittered cool-down so Edge has time
+        // to recover instead of every retry failing instantly again.
+        const baseMs = throttleLike ? 3000 : 1200;
+        const delayMs =
+          Math.min(baseMs * 2 ** attempt, 10000) + Math.round(Math.random() * 500);
+        await new Promise((r) => setTimeout(r, delayMs));
+      }
     } finally {
       try {
         tts.close();
       } catch {
         // ignore close errors
       }
-      fs.rmSync(tempDir, { recursive: true, force: true });
+      try {
+        fs.rmSync(tempDir, { recursive: true, force: true });
+      } catch (cleanupErr) {
+        // Windows can throw EPERM while an orphaned writer still holds a file
+        // handle. Cleanup must never overwrite a successful result or abort the
+        // remaining retry attempts — schedule a delayed second try instead.
+        const stale = tempDir;
+        setTimeout(() => {
+          try {
+            fs.rmSync(stale, { recursive: true, force: true });
+          } catch {
+            // give up silently; next run's temp dirs are uniquely named
+          }
+        }, 3000);
+      }
     }
   }
 

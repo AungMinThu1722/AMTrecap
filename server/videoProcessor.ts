@@ -30,6 +30,40 @@ function ensureEven(n: number): number {
   return r % 2 === 0 ? r : r + 1;
 }
 
+/**
+ * Final output canvas for the current settings (aspect ratio + resolution).
+ * Shared with server-side subtitle sizing: fonts MUST be computed against this
+ * size, not the source size, or renders that upscale (e.g. 478→720 on 9:16)
+ * get proportionally tiny subtitles.
+ */
+export function resolveOutputSize(
+  settings: StudioSettings,
+  sourceWidth: number,
+  sourceHeight: number
+): { outW: number; outH: number } {
+  const targetShort = RESOLUTION_SHORT_SIDE[settings.resolution || "1080p"] || 1080;
+  let outW = ensureEven(sourceWidth);
+  let outH = ensureEven(sourceHeight);
+  if (settings.aspectRatio !== "original") {
+    const [rw, rh] = ASPECT_RATIO_FRAC[settings.aspectRatio];
+    if (rw <= rh) {
+      outW = ensureEven(targetShort);
+      outH = ensureEven((targetShort * rh) / rw);
+    } else {
+      outH = ensureEven(targetShort);
+      outW = ensureEven((targetShort * rw) / rh);
+    }
+  } else {
+    const minSrc = Math.max(1, Math.min(sourceWidth, sourceHeight));
+    if (minSrc > targetShort) {
+      const ratio = targetShort / minSrc;
+      outW = ensureEven(sourceWidth * ratio);
+      outH = ensureEven(sourceHeight * ratio);
+    }
+  }
+  return { outW, outH };
+}
+
 async function runVocalSilenceDetect(
   videoPath: string,
   noiseDb: number,
@@ -521,27 +555,8 @@ export async function renderDubbedClip(
     ]);
   }
 
-  // Output Resolution (480p / 720p / 1080p)
-  const targetShort = RESOLUTION_SHORT_SIDE[settings.resolution || "1080p"] || 1080;
-  let outW = ensureEven(sourceWidth);
-  let outH = ensureEven(sourceHeight);
-  if (settings.aspectRatio !== "original") {
-    const [rw, rh] = ASPECT_RATIO_FRAC[settings.aspectRatio];
-    if (rw <= rh) {
-      outW = ensureEven(targetShort);
-      outH = ensureEven((targetShort * rh) / rw);
-    } else {
-      outH = ensureEven(targetShort);
-      outW = ensureEven((targetShort * rw) / rh);
-    }
-  } else {
-    const minSrc = Math.max(1, Math.min(sourceWidth, sourceHeight));
-    if (minSrc > targetShort) {
-      const ratio = targetShort / minSrc;
-      outW = ensureEven(sourceWidth * ratio);
-      outH = ensureEven(sourceHeight * ratio);
-    }
-  }
+  // Output Resolution (480p / 720p / 1080p) — shared with subtitle sizing
+  const { outW, outH } = resolveOutputSize(settings, sourceWidth, sourceHeight);
 
   // Generate Dynamic Auto-Scaled or Manual .ass Myanmar Subtitle
   if (hasSpeech && settings.enableSubtitles) {

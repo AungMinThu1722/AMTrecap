@@ -32,6 +32,7 @@ import {
   generateSampleChineseVideo,
   mergeRenderedClips,
   renderDubbedClip,
+  resolveOutputSize,
   transcribePartsParallel,
 } from "./server/videoProcessor.ts";
 import { computeUnifiedSubtitleFontSize } from "./server/subtitleGen.ts";
@@ -51,6 +52,9 @@ const WORKSPACE_DIR = path.resolve(process.cwd(), "workspace");
 fs.mkdirSync(WORKSPACE_DIR, { recursive: true });
 
 const JOBS = new Map<string, VideoJob>();
+// In-flight TTS generations per part: a client timeout + immediate retry must not
+// open a second Edge TTS session for the same part (duplicate load invites throttling).
+const ttsInflight = new Map<string, Promise<{ duration: number }>>();
 
 function isValidJobId(id: string): boolean {
   return /^[a-f0-9]{8}$/.test(id);
@@ -89,14 +93,18 @@ function computeBgmOffsetSec(job: VideoJob, part: DialoguePart): number {
 // EVERY part still wraps to at most two lines. Computed per render request
 // (cheap: pure string math) so all clips — old and new — agree.
 function computeJobSubtitleFontSize(job: VideoJob, settings: StudioSettings): number {
-  const boxW = Math.max(160, Math.round(job.width * (settings.blurW / 100)));
-  const boxH = Math.max(80, Math.round(job.height * (settings.blurH / 100)));
+  // Fonts must be sized against the OUTPUT canvas, not the source: renders
+  // that upscale (e.g. 478→720 on 9:16) or change aspect ratio would get
+  // proportionally tiny/oversized subtitles otherwise.
+  const { outW, outH } = resolveOutputSize(settings, job.width, job.height);
+  const boxW = Math.max(160, Math.round(outW * (settings.blurW / 100)));
+  const boxH = Math.max(80, Math.round(outH * (settings.blurH / 100)));
   const texts = job.parts.map((p) => p.translatedText || p.sourceText || "");
   return computeUnifiedSubtitleFontSize({
     texts,
     boxWidth: boxW,
     boxHeight: boxH,
-    videoWidth: job.width,
+    videoWidth: outW,
     autoFontSize: settings.autoFontSize,
     manualFontSize: settings.manualFontSize,
   });
@@ -885,7 +893,18 @@ async function startServer() {
         return;
       }
 
-      const { duration } = await generateTtsAudio(textToSpeak, voice, wavPath, speed);
+      // Join an already-running generation for this part instead of stacking a
+      // second Edge TTS session on top of it (retry-after-timeout scenario).
+      const inflightKey = `${jobId}:${idNum}:${expectedKey}`;
+      let pendingGen = ttsInflight.get(inflightKey);
+      if (!pendingGen) {
+        pendingGen = generateTtsAudio(textToSpeak, voice, wavPath, speed);
+        ttsInflight.set(inflightKey, pendingGen);
+        pendingGen
+          .catch(() => undefined)
+          .finally(() => ttsInflight.delete(inflightKey));
+      }
+      const { duration } = await pendingGen;
       part.ttsDuration = Number(duration.toFixed(2));
       part.ttsCacheKey = expectedKey;
       part.ttsUrl = `/api/tts-audio/${jobId}/${idNum}?t=${Date.now()}`;
@@ -893,6 +912,9 @@ async function startServer() {
       res.json({ part });
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Edge TTS generation failed";
+      console.warn(
+        `[tts] part ${req.params.jobId}/${req.params.partId} FAILED after retries: ${msg} (voice=${req.body?.voice ?? "?"}, speed=${req.body?.speed ?? "?"})`
+      );
       res.status(500).json({ error: msg });
     }
   });

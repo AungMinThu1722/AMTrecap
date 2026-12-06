@@ -226,7 +226,8 @@ export interface UnifiedSubtitleSizeInput {
  * every part still fits in two lines. This keeps subtitles identical across
  * clips — the old per-clip calculation made short-cue clips render huge and
  * long-cue clips render tiny within the same video. Manual mode honours the
- * slider but is capped by the same two-line budget.
+ * slider exactly (scaled to the output canvas); the two-line safety shrink
+ * happens later in createAssSubtitle.
  */
 export function computeUnifiedSubtitleFontSize(input: UnifiedSubtitleSizeInput): number {
   const { maxSize } = getSubtitleSizeBounds(input.videoWidth);
@@ -243,8 +244,9 @@ export function computeUnifiedSubtitleFontSize(input: UnifiedSubtitleSizeInput):
 
   if (input.autoFontSize === false && typeof input.manualFontSize === "number") {
     const scale = input.videoWidth / 1080;
-    const manual = clampRounded(input.manualFontSize * scale, 16, 96);
-    return Math.min(manual, worst);
+    // Manual wins: never cap it with the auto-fit budget, or moving the
+    // slider would have no effect on the rendered output.
+    return clampRounded(input.manualFontSize * scale, 16, 96);
   }
   return worst;
 }
@@ -279,9 +281,12 @@ export function createAssSubtitle(opts: AssSubtitleOptions): void {
   const centerX = Math.round(opts.videoWidth * ((opts.blurX + opts.blurW / 2) / 100));
   const centerY = Math.round(opts.videoHeight * (targetY / 100));
 
-  const cues = splitMyanmarSubtitleCues(opts.text, 52);
   const scale = opts.videoWidth / 1080;
   const { minSize } = getSubtitleSizeBounds(opts.videoWidth);
+
+  // Standard split first; once the font size is decided we may re-split
+  // shorter so the chosen size survives (see below).
+  let cues = splitMyanmarSubtitleCues(opts.text, 52);
 
   let unifiedFontSize: number;
   if (typeof opts.forcedFontSize === "number" && opts.forcedFontSize > 0) {
@@ -292,6 +297,19 @@ export function createAssSubtitle(opts: AssSubtitleOptions): void {
     unifiedFontSize = Math.min(
       ...cues.map((cue) => computeFitFontSize(cue, boxW, boxH, opts.videoWidth))
     );
+  }
+
+  // Re-split cues to the CHOSEN font instead of shrinking the font to fit the
+  // default 52-grapheme cues: two lines at a larger size hold fewer graphemes,
+  // and shrinking silently undoes a manual size increase on long cues.
+  // (Auto mode already fits 52-grapheme cues in two lines, so it skips this.)
+  const unitsPerLine = maxUnitsForLine(unifiedFontSize, boxW);
+  const needsResplit = cues.some(
+    (cue) => wrapMyanmarText(cue, unitsPerLine).length > 2
+  );
+  if (needsResplit) {
+    const fitCueLen = Math.max(16, Math.min(52, Math.floor(2 * unitsPerLine)));
+    cues = splitMyanmarSubtitleCues(opts.text, fitCueLen);
   }
 
   // Hard guarantee: shrink until every cue wraps to at most two lines, so a

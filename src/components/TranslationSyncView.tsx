@@ -2,11 +2,12 @@ import React, { useEffect, useMemo, useState } from "react";
 import {
   Play, Copy, ClipboardPaste, Sparkles, Download, CheckCircle2,
   Loader2, Check, Film, Volume2, Layers, VolumeX, MessageSquareText,
-  Square, RotateCcw, AlertTriangle, Home
+  Square, RotateCcw, AlertTriangle, Home, FileText
 } from "lucide-react";
 import type { DialoguePart, OutputResolution } from "../types/studio";
 import { isTtsEligible } from "../types/studio";
 import type { ActiveProcess } from "../App";
+import { MASTER_MOVIE_TRANSCRIPT_PROMPT } from "../masterPrompt";
 
 interface MergedVideoInfo {
   url: string;
@@ -176,6 +177,23 @@ export function TranslationSyncView({
     setTimeout(() => setCopiedKey(null), 1600);
   };
 
+  // New feature: MASTER PROMPT + every segment's transcript in one
+  // clipboard write. Per-segment copy and Copy All (+AI) are untouched.
+  const handleCopyMovieTranscript = async () => {
+    if (parts.length === 0) return;
+    const segments = parts
+      .map((p) => {
+        const range = `${formatMmSs(p.start)} - ${formatMmSs(p.end)}`;
+        const text = (p.sourceText || p.translatedText || "").trim();
+        return `[Part ${p.id} • ${range}]\n${text}`;
+      })
+      .join("\n\n---\n\n");
+    const payload = `${MASTER_MOVIE_TRANSCRIPT_PROMPT}\n\n---\n\n${segments}`;
+    await navigator.clipboard.writeText(payload);
+    setCopiedKey("movie-transcript");
+    setTimeout(() => setCopiedKey(null), 2500);
+  };
+
   const handlePasteConfirm = async () => {
     if (!pastedRaw.trim()) return;
     await onPasteAll(pastedRaw);
@@ -303,6 +321,21 @@ export function TranslationSyncView({
             >
               <ClipboardPaste className="w-3.5 h-3.5" />
               {isMultiBatch && activeBatch ? `Paste ${activeBatch.shortLabel}` : "Paste All"}
+            </button>
+
+            <button
+              type="button"
+              disabled={parts.length === 0}
+              onClick={handleCopyMovieTranscript}
+              title="MASTER PROMPT + every segment's transcript in one clipboard copy"
+              className="px-3.5 py-2 rounded-lg bg-amber-900/40 hover:bg-amber-800/50 border border-amber-700/60 text-xs font-medium text-amber-100 flex items-center gap-1.5 whitespace-nowrap"
+            >
+              {copiedKey === "movie-transcript" ? (
+                <Check className="w-3.5 h-3.5 text-emerald-400" />
+              ) : (
+                <FileText className="w-3.5 h-3.5" />
+              )}
+              {copiedKey === "movie-transcript" ? "Copied Transcript" : "Copy all Movie transcript"}
             </button>
 
             {activeProcess === "translate" ? (

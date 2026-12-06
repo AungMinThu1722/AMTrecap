@@ -576,7 +576,7 @@ export default function App() {
             force,
           }),
         },
-        90000,
+        180000,
         `Part #${part.id} Edge TTS`
       );
       const data = await res.json();
