@@ -3,6 +3,13 @@ import { Upload, Film, Loader2 } from "lucide-react";
 import type { AspectRatioKey, StudioSettings, VideoJobInfo } from "../types/studio";
 import { colorPresetCss } from "../types/studio";
 
+// Mirrors server/previewTranscode.ts previewStatusFor() response
+type PreviewStatus = {
+  status: "none" | "queued" | "converting" | "ready" | "failed";
+  elapsedSec: number;
+  tmpMB: number;
+};
+
 interface StudioPreviewProps {
   job: VideoJobInfo | null;
   logoUrl: string | null;
@@ -36,15 +43,20 @@ export function StudioPreview({
 }: StudioPreviewProps) {
   const frameRef = useRef<HTMLDivElement>(null);
   const [dragTarget, setDragTarget] = useState<"mainBlur" | "logoBlur" | "watermark" | null>(null);
-  // Sources the browser can't decode (HEVC) error out until the server's
-  // background H.264 preview lands - retry the same URL every 5s.
+  // The <video> stays hidden until it proves it can decode the source.
+  // Chromium renders its own "No video with supported format..." error
+  // text inside the element when it can't - that must never be visible,
+  // so we start "broken" and only reveal on a real video track.
   const [previewRetry, setPreviewRetry] = useState(0);
-  const [previewLoaded, setPreviewLoaded] = useState(false);
+  const [previewBroken, setPreviewBroken] = useState(true);
+  const [previewStatus, setPreviewStatus] = useState<PreviewStatus | null>(null);
   const previewRetryTimer = useRef<number | null>(null);
   const previewUrl = job?.videoUrl ?? "";
+  const jobId = job?.jobId ?? "";
   useEffect(() => {
     setPreviewRetry(0);
-    setPreviewLoaded(false);
+    setPreviewBroken(true);
+    setPreviewStatus(null);
     return () => {
       if (previewRetryTimer.current !== null) {
         window.clearTimeout(previewRetryTimer.current);
@@ -52,9 +64,28 @@ export function StudioPreview({
       }
     };
   }, [previewUrl]);
+  // Poll conversion progress while the preview is broken (a 404 during a
+  // rolling update just keeps the previous status copy on screen).
   useEffect(() => {
-    if (previewRetry === 0) setPreviewLoaded(false);
-  }, [previewRetry]);
+    if (!previewBroken || !jobId) return;
+    let alive = true;
+    const tick = async () => {
+      try {
+        const res = await fetch(`/api/preview-status/${jobId}`);
+        if (!res.ok) return;
+        const data = (await res.json()) as PreviewStatus;
+        if (alive) setPreviewStatus(data);
+      } catch {
+        // transient - keep last known status
+      }
+    };
+    void tick();
+    const id = window.setInterval(() => void tick(), 3000);
+    return () => {
+      alive = false;
+      window.clearInterval(id);
+    };
+  }, [previewBroken, jobId]);
   // Shared by onError and the "metadata loaded but no video track" case
   // (Chromium silently falls back to audio-only for some codec/container
   // combos instead of firing an error).
@@ -203,25 +234,28 @@ export function StudioPreview({
             }
             controls
             onError={() => {
-              setPreviewLoaded(false);
+              setPreviewBroken(true);
               schedulePreviewRetry();
             }}
             onLoadedMetadata={(e) => {
               // videoWidth 0 = Chromium fell back to audio-only (codec it
               // can't decode) -> keep retrying. A real video track means
               // the preview is playable even before the user presses
-              // play (no autoplay), so hide the overlay right away.
+              // play (no autoplay), so reveal it right away.
               if (e.currentTarget.videoWidth === 0) {
-                setPreviewLoaded(false);
+                setPreviewBroken(true);
                 schedulePreviewRetry();
               } else {
-                setPreviewLoaded(true);
+                setPreviewBroken(false);
               }
             }}
             onPlaying={(e) => {
-              if (e.currentTarget.videoWidth > 0) setPreviewLoaded(true);
+              if (e.currentTarget.videoWidth > 0) setPreviewBroken(false);
             }}
             style={{
+              // Hidden (not merely covered) while unplayable so Chromium's
+              // native error text inside <video> can never show through.
+              visibility: previewBroken ? "hidden" : "visible",
               filter: colorPresetCss(
                 settings.colorPreset ?? "none",
                 settings.colorIntensity ?? 100
@@ -232,15 +266,34 @@ export function StudioPreview({
             } ${settings.mirrorVideo ? "-scale-x-100" : ""}`}
           />
 
-          {/* Shown only while the server-side H.264 preview is still
-              transcoding (browser can't decode the original codec) */}
-          {previewRetry > 0 && !previewLoaded && (
-            <div className="absolute inset-0 flex items-center justify-center bg-black/70 pointer-events-none">
-              <div className="text-center">
-                <div className="text-sm text-slate-200">Preparing browser preview…</div>
-                <div className="text-xs text-slate-400 mt-1">
-                  HEVC source → H.264 conversion running on server
+          {/* Opaque overlay from first paint until the source is proven
+              playable - covers the whole frame so the browser's
+              "No video with supported format..." error never appears. */}
+          {previewBroken && (
+            <div className="absolute inset-0 flex items-center justify-center bg-[#090D14] pointer-events-none">
+              <div className="text-center px-6">
+                <div className="text-sm text-slate-200">
+                  {previewStatus?.status === "failed"
+                    ? "Preview conversion failed"
+                    : "Preparing browser preview…"}
                 </div>
+                <div className="text-xs text-slate-400 mt-1.5">
+                  {previewStatus?.status === "converting"
+                    ? `HEVC → H.264 conversion running on server — ${previewStatus.elapsedSec}s${
+                        previewStatus.tmpMB ? ` · ${previewStatus.tmpMB}MB written` : ""
+                      }`
+                    : previewStatus?.status === "failed"
+                      ? "Use Replace Video with an MP4 (H.264) file"
+                      : previewStatus?.status === "ready" ||
+                          previewStatus?.status === "none"
+                        ? "Loading video…"
+                        : "Checking video compatibility…"}
+                </div>
+                {previewStatus?.status === "converting" && (
+                  <div className="text-[11px] text-slate-500 mt-1.5">
+                    Starts automatically when ready — long videos take a few minutes
+                  </div>
+                )}
               </div>
             </div>
           )}

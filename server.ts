@@ -37,8 +37,10 @@ import {
 import { computeUnifiedSubtitleFontSize } from "./server/subtitleGen.ts";
 import { listFonts } from "./server/fontRegistry.ts";
 import {
+  cleanupStalePreviewTmps,
   ensureBrowserPreview,
   previewPathFor,
+  previewStatusFor,
 } from "./server/previewTranscode.ts";
 
 dotenv.config();
@@ -152,6 +154,21 @@ function persistJob(job: VideoJob): void {
   }
 }
 
+// Multer/busboy decodes form filenames as latin1, so UTF-8 names
+// (Chinese titles) arrive as mojibake like "Ã¾Â°Ã©...". Detect that
+// byte pattern and re-decode; ASCII / correctly-decoded names pass
+// through untouched. Used for fresh uploads and for filenames loaded
+// from job.json written by older server versions.
+function fixFilenameEncoding(name: string): string {
+  if (!/[\u00C2-\u00C5\u00E1-\u00E9][\u0080-\u00BF]/.test(name)) return name;
+  try {
+    const decoded = Buffer.from(name, "latin1").toString("utf8");
+    return decoded.includes("\uFFFD") ? name : decoded;
+  } catch {
+    return name;
+  }
+}
+
 function restorePersistedJobs(): void {
   let entries: fs.Dirent[];
   try {
@@ -173,7 +190,7 @@ function restorePersistedJobs(): void {
       if (!sourceFile) continue;
       const job: VideoJob = {
         jobId: entry.name,
-        filename: state.filename,
+        filename: fixFilenameEncoding(state.filename),
         videoPath: path.join(jobDir, sourceFile),
         jobDir,
         width: state.width,
@@ -194,7 +211,7 @@ function restorePersistedJobs(): void {
       JOBS.set(entry.name, job);
       jobSnapshots.set(entry.name, JSON.stringify(serializeJobCore(job)));
       console.log(
-        `[resume] restored job ${entry.name} (${state.filename}, ${state.parts.length} parts)`
+        `[resume] restored job ${entry.name} (${job.filename}, ${state.parts.length} parts)`
       );
     } catch {
       // Skip unreadable/corrupt state files.
@@ -216,6 +233,7 @@ async function startServer() {
   // Sources Chromium can't decode (e.g. HEVC) get a background H.264
   // preview so the in-app player works after a restart too
   for (const job of JOBS.values()) {
+    cleanupStalePreviewTmps(job.jobDir);
     void ensureBrowserPreview(job.jobDir, job.videoPath);
   }
   // Auto-save: flush any in-memory job changes to job.json every 2s
@@ -307,7 +325,7 @@ async function startServer() {
       fs.renameSync(req.file.path, videoPath);
 
       const info = await getMediaInfo(videoPath);
-      const safeName = path.basename(req.file.originalname);
+      const safeName = fixFilenameEncoding(path.basename(req.file.originalname));
 
       const job: VideoJob = {
         jobId,
@@ -494,6 +512,22 @@ async function startServer() {
     const preview = previewPathFor(job.jobDir);
     const target = fs.existsSync(preview) ? preview : job.videoPath;
     res.sendFile(path.resolve(target));
+  });
+
+  // Progress for the frontend "preparing browser preview" overlay:
+  // converting / ready / failed + elapsed seconds + tmp size written.
+  app.get("/api/preview-status/:jobId", (req, res) => {
+    const { jobId } = req.params;
+    if (!isValidJobId(jobId)) {
+      res.status(400).json({ error: "Invalid job ID" });
+      return;
+    }
+    const job = JOBS.get(jobId);
+    if (!job) {
+      res.status(404).json({ error: "Job not found" });
+      return;
+    }
+    res.json(previewStatusFor(job.jobDir));
   });
 
   // Stream logo asset
