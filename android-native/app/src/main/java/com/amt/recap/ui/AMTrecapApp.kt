@@ -139,7 +139,7 @@ fun AMTrecapApp(projectDao: ProjectDao) {
                     }
                 }
             }
-            Tab.SETTINGS -> Placeholder("Settings", "Manual Gemini and AssemblyAI keys, Edge TTS preferences and local storage settings.", Modifier.padding(padding))
+            Tab.SETTINGS -> SettingsScreen(Modifier.padding(padding))
         }
     }
 

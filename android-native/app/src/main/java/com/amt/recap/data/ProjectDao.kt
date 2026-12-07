@@ -27,6 +27,9 @@ interface ProjectDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertDialogueParts(parts: List<DialoguePartEntity>)
 
+    @androidx.room.Update
+    suspend fun updateDialoguePart(part: DialoguePartEntity)
+
     @Query("DELETE FROM dialogue_parts WHERE projectId = :projectId")
     suspend fun deleteDialogueParts(projectId: Long)
 }
