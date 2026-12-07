@@ -16,7 +16,8 @@ Native Android implementation. The original React/Node app remains unchanged at 
 - Gemini translation integration using a manually configured API key
 - Editable source/translated dialogue text and cue timestamps
 - Burmese SRT export
-- Edge TTS-compatible gateway client: sequential per-part MP3 generation, local file persistence and per-part playback
+- Edge TTS-compatible gateway client: sequential per-part MP3 generation, local file persistence, per-part playback, resumable generation with text/voice/rate request hashes, and MP3-duration metadata
+- Audio-duration-based Burmese SRT export with overlap warnings
 - Burmese voice and speech-rate preferences persisted locally
 - API keys encrypted with Android Keystore
 
@@ -42,8 +43,8 @@ This is an HTTP adapter for an Edge TTS-compatible gateway, not a claim that the
 ## Still in progress
 
 - Direct Edge TTS protocol support / gateway deployment and live synthesis validation
-- Batch retry/resume and audio duration synchronization
-- Subtitle/audio alignment tools
+- Device validation of batch retry/resume and audio duration synchronization
+- Advanced subtitle/audio alignment tools
 - Final video rendering, clip merge, BGM and logo overlays
 
 Dialogue split detection is implemented natively and runs locally. It should be device-tested against varied codecs, background music, noisy audio and different languages before claiming parity with the original FFmpeg detector.
