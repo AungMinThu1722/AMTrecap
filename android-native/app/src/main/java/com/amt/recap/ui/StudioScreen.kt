@@ -303,14 +303,14 @@ fun StudioScreen(project: ProjectEntity, projectDao: ProjectDao, onBack: () -> U
                                 val voice = preferences.getString("edge_voice", "my-MM-ThihaNeural") ?: "my-MM-ThihaNeural"
                                 val rate = preferences.getFloat("edge_rate", 1.0f)
                                 translatedParts.forEachIndexed { index, cue ->
-                                    val destination = File(context.filesDir, "projects/\${project.id}/audio/part_\${cue.partNumber.toString().padStart(4, '0')}.mp3")
+                                    val destination = File(context.filesDir, "projects/${project.id}/audio/part_${cue.partNumber.toString().padStart(4, '0')}.mp3")
                                     withContext(Dispatchers.IO) {
                                         EdgeTtsGateway.synthesizeToFile(endpoint, cue.translatedText, voice, rate, destination)
                                     }
                                     projectDao.updateDialoguePart(cue.copy(audioFilePath = destination.absolutePath))
                                     audioProgress = index + 1
                                 }
-                                message = "MP3 အသံဖိုင် \${translatedParts.size} ခုကို Local မှာ သိမ်းပြီးပါပြီ။"
+                                message = "MP3 အသံဖိုင် ${translatedParts.size} ခုကို Local မှာ သိမ်းပြီးပါပြီ။"
                             } catch (error: Exception) {
                                 message = error.message ?: "Edge TTS အသံထုတ်ခြင်း မအောင်မြင်ပါ။"
                             } finally { isGeneratingAudio = false }
@@ -321,9 +321,9 @@ fun StudioScreen(project: ProjectEntity, projectDao: ProjectDao, onBack: () -> U
                 ) {
                     if (isGeneratingAudio) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
                     Spacer(Modifier.width(8.dp))
-                    Text(if (isGeneratingAudio) "Generating MP3 $audioProgress / \${translatedParts.size}" else "Generate Burmese MP3 (\${translatedParts.size} parts)")
+                    Text(if (isGeneratingAudio) "Generating MP3 $audioProgress / ${translatedParts.size}" else "Generate Burmese MP3 (${translatedParts.size} parts)")
                 }
-                Text("\${parts.count { !it.audioFilePath.isNullOrBlank() }} / \${parts.size} parts have saved audio", color = Color(0xFF9299A8), style = MaterialTheme.typography.bodySmall)
+                Text("${parts.count { !it.audioFilePath.isNullOrBlank() }} / ${parts.size} parts have saved audio", color = Color(0xFF9299A8), style = MaterialTheme.typography.bodySmall)
             }
             if (parts.isNotEmpty()) {
                 Text("DIALOGUE EDITOR", color = Color(0xFF70E0C0), style = MaterialTheme.typography.labelLarge)
@@ -339,7 +339,7 @@ fun StudioScreen(project: ProjectEntity, projectDao: ProjectDao, onBack: () -> U
                                     audioPlayer.play()
                                 },
                                 modifier = Modifier.fillMaxWidth()
-                            ) { Text("Play MP3 — Part \${part.partNumber}") }
+                            ) { Text("Play MP3 — Part ${part.partNumber}") }
                         }
                     }
                     DialogueEditorCard(
