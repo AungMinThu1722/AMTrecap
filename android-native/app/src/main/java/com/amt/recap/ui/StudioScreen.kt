@@ -23,6 +23,9 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.MediaItem
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
+import com.amt.recap.ai.AssemblyAiTranscriber
+import com.amt.recap.ai.GeminiTranslator
+import com.amt.recap.security.ApiKeyStore
 import com.amt.recap.data.DialoguePartEntity
 import com.amt.recap.data.ProjectDao
 import com.amt.recap.data.ProjectEntity
@@ -41,6 +44,8 @@ fun StudioScreen(project: ProjectEntity, projectDao: ProjectDao, onBack: () -> U
     val scope = rememberCoroutineScope()
     var isImporting by remember { mutableStateOf(false) }
     var isSplitting by remember { mutableStateOf(false) }
+    var isTranscribing by remember { mutableStateOf(false) }
+    var isTranslating by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
     var minSilence by remember { mutableFloatStateOf(0.5f) }
     var maxDuration by remember { mutableFloatStateOf(8f) }
@@ -176,6 +181,82 @@ fun StudioScreen(project: ProjectEntity, projectDao: ProjectDao, onBack: () -> U
                 else Text("Detect Dialogue Splits")
             }
             Text("${parts.size} dialogue cues", color = Color.White, style = MaterialTheme.typography.titleMedium)
+            if (parts.isNotEmpty()) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = {
+                            val file = videoFile ?: return@OutlinedButton
+                            val key = ApiKeyStore.get(context, "assemblyai")
+                            if (key.isNullOrBlank()) {
+                                message = "Settings မှာ AssemblyAI API Key အရင်ထည့်ပါ။"
+                            } else if (!isTranscribing) scope.launch {
+                                isTranscribing = true
+                                message = "Chinese dialogue ကို transcription လုပ်နေပါတယ်။"
+                                try {
+                                    val cues = parts
+                                    val words = withContext(Dispatchers.IO) {
+                                        AssemblyAiTranscriber.transcribeChineseVideo(key, file)
+                                    }
+                                    if (words.isEmpty()) error("Transcription မှာ စာသားမတွေ့ပါ။")
+                                    val updated = cues.map { cue ->
+                                        val text = if (words.size == 1 && words.first().startSeconds == words.first().endSeconds) {
+                                            if (cue.partNumber == cues.first().partNumber) words.first().text else ""
+                                        } else {
+                                            words.filter { it.endSeconds > cue.startSeconds && it.startSeconds < cue.endSeconds }
+                                                .joinToString("") { it.text }
+                                        }
+                                        cue.copy(sourceText = text)
+                                    }
+                                    updated.forEach { projectDao.updateDialoguePart(it) }
+                                    message = "Chinese transcription ပြီးပါပြီ။ ${updated.count { it.sourceText.isNotBlank() }} ခု dialogue cue တွင် စာသားထည့်ပြီးပါပြီ။"
+                                } catch (error: Exception) {
+                                    message = error.message ?: "Transcription မအောင်မြင်ပါ။"
+                                } finally { isTranscribing = false }
+                            }
+                        },
+                        enabled = !isTranscribing && !isTranslating && !isSplitting,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        if (isTranscribing) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                        else Text("Transcribe")
+                    }
+                    Button(
+                        onClick = {
+                            val key = ApiKeyStore.get(context, "gemini")
+                            if (key.isNullOrBlank()) {
+                                message = "Settings မှာ Gemini API Key အရင်ထည့်ပါ။"
+                            } else if (parts.none { it.sourceText.isNotBlank() }) {
+                                message = "အရင်ဆုံး Chinese transcription လုပ်ပါ သို့မဟုတ် Original dialogue ကို ဖြည့်ပါ။"
+                            } else if (!isTranslating) scope.launch {
+                                isTranslating = true
+                                message = "Dialogue များကို သဘာဝကျတဲ့ မြန်မာစကားပြောဟန်ဖြင့် ဘာသာပြန်နေပါတယ်။"
+                                try {
+                                    val cues = parts
+                                    val translated = withContext(Dispatchers.IO) {
+                                        GeminiTranslator.translateParts(key, cues.filter { it.sourceText.isNotBlank() })
+                                    }
+                                    val missing = cues.filter { it.sourceText.isNotBlank() && translated[it.partNumber].isNullOrBlank() }
+                                    if (missing.isNotEmpty()) error("Gemini response မှာ Part ${missing.joinToString { it.partNumber.toString() }} မပါလာပါ။")
+                                    cues.forEach { cue ->
+                                        translated[cue.partNumber]?.let { text ->
+                                            projectDao.updateDialoguePart(cue.copy(translatedText = text))
+                                        }
+                                    }
+                                    message = "မြန်မာဘာသာပြန်ပြီးပါပြီ။ Dialogue Editor မှာ စစ်ဆေးပြင်ဆင်နိုင်ပါတယ်။"
+                                } catch (error: Exception) {
+                                    message = error.message ?: "ဘာသာပြန်ခြင်း မအောင်မြင်ပါ။"
+                                } finally { isTranslating = false }
+                            }
+                        },
+                        enabled = !isTranscribing && !isTranslating && !isSplitting,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        if (isTranslating) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                        else Text("Translate")
+                    }
+                }
+                Text("AssemblyAI transcription and Gemini translation use your saved API keys. Check provider pricing before running.", color = Color(0xFF9299A8), style = MaterialTheme.typography.bodySmall)
+            }
             if (parts.isNotEmpty()) {
                 Text("DIALOGUE EDITOR", color = Color(0xFF70E0C0), style = MaterialTheme.typography.labelLarge)
                 Text("Source text, Burmese dubbing and cue timing can be edited independently. Save each part to keep changes locally.", color = Color(0xFF9299A8), style = MaterialTheme.typography.bodySmall)
