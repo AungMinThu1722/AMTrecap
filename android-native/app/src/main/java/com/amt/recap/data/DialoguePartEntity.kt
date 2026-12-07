@@ -16,5 +16,6 @@ data class DialoguePartEntity(
     val endSeconds: Double,
     val durationSeconds: Double,
     val sourceText: String = "",
-    val translatedText: String = ""
+    val translatedText: String = "",
+    val audioFilePath: String? = null
 )
