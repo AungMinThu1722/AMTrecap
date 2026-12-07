@@ -20,4 +20,13 @@ interface ProjectDao {
 
     @Query("DELETE FROM projects WHERE id = :projectId")
     suspend fun delete(projectId: Long)
+
+    @Query("SELECT * FROM dialogue_parts WHERE projectId = :projectId ORDER BY partNumber ASC")
+    fun observeDialogueParts(projectId: Long): Flow<List<DialoguePartEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertDialogueParts(parts: List<DialoguePartEntity>)
+
+    @Query("DELETE FROM dialogue_parts WHERE projectId = :projectId")
+    suspend fun deleteDialogueParts(projectId: Long)
 }

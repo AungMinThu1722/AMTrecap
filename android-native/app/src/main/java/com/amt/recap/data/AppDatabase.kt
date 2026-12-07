@@ -2,8 +2,34 @@ package com.amt.recap.data
 
 import androidx.room.Database
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 
-@Database(entities = [ProjectEntity::class], version = 1, exportSchema = false)
+@Database(entities = [ProjectEntity::class, DialoguePartEntity::class], version = 2, exportSchema = false)
 abstract class AppDatabase : RoomDatabase() {
     abstract fun projectDao(): ProjectDao
+
+    companion object {
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(database: SupportSQLiteDatabase) {
+                database.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS dialogue_parts (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        projectId INTEGER NOT NULL,
+                        partNumber INTEGER NOT NULL,
+                        startSeconds REAL NOT NULL,
+                        endSeconds REAL NOT NULL,
+                        durationSeconds REAL NOT NULL,
+                        sourceText TEXT NOT NULL DEFAULT '',
+                        translatedText TEXT NOT NULL DEFAULT ''
+                    )
+                    """.trimIndent()
+                )
+                database.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS index_dialogue_parts_projectId_partNumber ON dialogue_parts(projectId, partNumber)"
+                )
+            }
+        }
+    }
 }
