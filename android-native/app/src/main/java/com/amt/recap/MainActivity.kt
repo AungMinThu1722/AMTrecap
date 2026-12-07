@@ -11,7 +11,7 @@ import com.amt.recap.ui.theme.AMTrecapTheme
 class MainActivity : ComponentActivity() {
     private val database by lazy {
         Room.databaseBuilder(applicationContext, AppDatabase::class.java, "amtrecap-local.db")
-            .addMigrations(AppDatabase.MIGRATION_1_2)
+            .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3)
             .build()
     }
     override fun onCreate(savedInstanceState: Bundle?) {
