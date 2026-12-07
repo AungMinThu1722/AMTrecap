@@ -44,7 +44,7 @@ fun AMTrecapApp(projectDao: ProjectDao) {
     Scaffold(
         containerColor = Bg,
         topBar = {
-            TopAppBar(
+            if (tab != Tab.STUDIO) TopAppBar(
                 title = {
                     Column {
                         Text("AMTrecap", fontWeight = FontWeight.Bold)
@@ -55,7 +55,7 @@ fun AMTrecapApp(projectDao: ProjectDao) {
             )
         },
         bottomBar = {
-            NavigationBar(containerColor = Panel) {
+            if (tab != Tab.STUDIO) NavigationBar(containerColor = Panel) {
                 NavigationBarItem(tab == Tab.HOME, { tab = Tab.HOME }, icon = { Icon(Icons.Default.Home, null) }, label = { Text("Home") })
                 NavigationBarItem(tab == Tab.STUDIO, { tab = Tab.STUDIO }, icon = { Icon(Icons.Default.VideoLibrary, null) }, label = { Text("Studio") })
                 NavigationBarItem(tab == Tab.SETTINGS, { tab = Tab.SETTINGS }, icon = { Icon(Icons.Default.Settings, null) }, label = { Text("Settings") })
