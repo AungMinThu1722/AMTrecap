@@ -14,6 +14,7 @@ import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.Transformer
 import com.amt.recap.data.DialoguePartEntity
 import java.io.File
+import java.security.MessageDigest
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -28,14 +29,17 @@ object VideoRenderEngine {
         context: Context,
         sourceVideo: File,
         parts: List<DialoguePartEntity>,
-        outputFile: File
+        outputFile: File,
+        voice: String,
+        rate: Float
     ) {
         require(sourceVideo.isFile) { "Source video file is missing." }
         val audioParts = parts.filter { part ->
             !part.audioFilePath.isNullOrBlank() &&
                 part.audioFilePath?.let(::File)?.isFile == true &&
                 (part.audioDurationMs ?: 0L) > 0L &&
-                part.translatedText.isNotBlank()
+                part.translatedText.isNotBlank() &&
+                part.audioRequestHash == audioRequestHash(part.translatedText, voice, rate)
         }.sortedBy { it.startSeconds }
         require(audioParts.isNotEmpty()) { "No generated Burmese MP3 files are available to render." }
 
@@ -109,4 +113,11 @@ object VideoRenderEngine {
             "Video export completed without producing a valid MP4 file."
         }
     }
+}
+
+private fun audioRequestHash(text: String, voice: String, rate: Float): String {
+    val payload = "${voice.length}:$voice:${rate.toString()}:${text.length}:$text"
+    return MessageDigest.getInstance("SHA-256")
+        .digest(payload.toByteArray(Charsets.UTF_8))
+        .joinToString("") { "%02x".format(it) }
 }
