@@ -22,7 +22,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
  * First-stage local render: keep the source video track, remove its original audio,
  * and mix each current Burmese MP3 at its cue's timeline start.
  */
-@UnstableApi
+@OptIn(UnstableApi::class)
 object VideoRenderEngine {
     suspend fun renderDubbedVideo(
         context: Context,
