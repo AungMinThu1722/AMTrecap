@@ -439,7 +439,7 @@ fun StudioScreen(project: ProjectEntity, projectDao: ProjectDao, onBack: () -> U
 }
 
 private fun createAudioRequestHash(text: String, voice: String, rate: Float): String {
-    val payload = "$voice\\u0000$rate\\u0000$text"
+    val payload = "${voice.length}:$voice:${rate.toString()}:${text.length}:$text"
     return MessageDigest.getInstance("SHA-256")
         .digest(payload.toByteArray(Charsets.UTF_8))
         .joinToString("") { "%02x".format(it) }
