@@ -105,10 +105,10 @@ fun StudioScreen(project: ProjectEntity, projectDao: ProjectDao, onBack: () -> U
                 if (cues.isEmpty()) error("Audio duration ပါတဲ့ Burmese MP3 မရှိသေးပါ။")
                 val srt = cues.mapIndexed { index, cue ->
                     val end = cue.startSeconds + (cue.audioDurationMs ?: 0L) / 1000.0
-                    val line = cue.translatedText.replace("\\r", "").replace("\\n", " ")
-                    (index + 1).toString() + "\\n" + formatSrtTimestamp(cue.startSeconds) + " --> " +
-                        formatSrtTimestamp(end) + "\\n" + line
-                }.joinToString("\\n\\n") + "\\n"
+                    val line = cue.translatedText.replace("\r", "").replace("\n", " ")
+                    (index + 1).toString() + "\n" + formatSrtTimestamp(cue.startSeconds) + " --> " +
+                        formatSrtTimestamp(end) + "\n" + line
+                }.joinToString("\n\n") + "\n"
                 val overlaps = cues.zipWithNext().count { (current, next) ->
                     current.startSeconds + (current.audioDurationMs ?: 0L) / 1000.0 > next.startSeconds
                 }
