@@ -433,7 +433,7 @@ fun StudioScreen(project: ProjectEntity, projectDao: ProjectDao, onBack: () -> U
                             try {
                                 val safeName = project.name.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "AMTrecap" }
                                 val destination = File(context.filesDir, "projects/${project.id}/rendered/${safeName}_dubbed.mp4")
-                                VideoRenderEngine.renderDubbedVideo(context, source, currentAudio, destination)
+                                VideoRenderEngine.renderDubbedVideo(context, source, currentAudio, destination, configuredEdgeVoice, configuredEdgeRate)
                                 renderedVideoFile = destination
                                 message = "Dubbed MP4 render ပြီးပါပြီ။ အပြင်သို့သိမ်းရန် နေရာရွေးပါ။"
                                 renderedVideoExporter.launch("${safeName}_dubbed.mp4")
