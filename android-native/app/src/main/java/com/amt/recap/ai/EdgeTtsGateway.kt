@@ -44,7 +44,7 @@ object EdgeTtsGateway {
             val status = connection.responseCode
             if (status !in 200..299) {
                 val body = connection.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
-                val detail = runCatching { JSONObject(body).optString("error") }
+                val detail = runCatching { JSONObject(body).optString("error").ifBlank { JSONObject(body).optString("detail") } }
                     .getOrNull()?.takeIf { it.isNotBlank() } ?: body.take(300)
                 error("Edge TTS gateway HTTP $status: " + detail.ifBlank { "Request failed" })
             }
