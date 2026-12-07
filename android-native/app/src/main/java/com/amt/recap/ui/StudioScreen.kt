@@ -94,6 +94,39 @@ fun StudioScreen(project: ProjectEntity, projectDao: ProjectDao, onBack: () -> U
         }
     }
 
+    val audioSubtitleExporter = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/x-subrip")) { uri: Uri? ->
+        if (uri != null) scope.launch {
+            try {
+                val cues = parts.filter {
+                    !it.audioFilePath.isNullOrBlank() &&
+                        (it.audioDurationMs ?: 0L) > 0L &&
+                        it.translatedText.isNotBlank()
+                }.sortedBy { it.startSeconds }
+                if (cues.isEmpty()) error("Audio duration ပါတဲ့ Burmese MP3 မရှိသေးပါ။")
+                val srt = cues.mapIndexed { index, cue ->
+                    val end = cue.startSeconds + (cue.audioDurationMs ?: 0L) / 1000.0
+                    val line = cue.translatedText.replace("\\r", "").replace("\\n", " ")
+                    (index + 1).toString() + "\\n" + formatSrtTimestamp(cue.startSeconds) + " --> " +
+                        formatSrtTimestamp(end) + "\\n" + line
+                }.joinToString("\\n\\n") + "\\n"
+                val overlaps = cues.zipWithNext().count { (current, next) ->
+                    current.startSeconds + (current.audioDurationMs ?: 0L) / 1000.0 > next.startSeconds
+                }
+                withContext(Dispatchers.IO) {
+                    context.contentResolver.openOutputStream(uri)?.bufferedWriter(Charsets.UTF_8)?.use { it.write(srt) }
+                        ?: error("Audio-timed SRT ဖိုင်ကို သိမ်းလို့မရပါ။")
+                }
+                message = if (overlaps > 0) {
+                    "Audio-timed SRT export ပြီးပါပြီ။ Cue $overlaps ခုမှာ နောက် Cue နဲ့ timing overlap ဖြစ်နေပါတယ်။"
+                } else {
+                    "Audio-timed Burmese SRT ကို export လုပ်ပြီးပါပြီ။"
+                }
+            } catch (error: Exception) {
+                message = error.message ?: "Audio-timed SRT export မအောင်မြင်ပါ။"
+            }
+        }
+    }
+
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null) scope.launch {
             isImporting = true
@@ -284,10 +317,22 @@ fun StudioScreen(project: ProjectEntity, projectDao: ProjectDao, onBack: () -> U
                 Text("AssemblyAI transcription and Gemini translation use your saved API keys. Check provider pricing before running.", color = Color(0xFF9299A8), style = MaterialTheme.typography.bodySmall)
             }
             if (parts.isNotEmpty()) {
-                OutlinedButton(
-                    onClick = { subtitleExporter.launch(project.name.replace(Regex("[^A-Za-z0-9._-]"), "_") + ".srt") },
-                    modifier = Modifier.fillMaxWidth()
-                ) { Text("Export Burmese SRT") }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = { subtitleExporter.launch(project.name.replace(Regex("[^A-Za-z0-9._-]"), "_") + ".srt") },
+                        modifier = Modifier.weight(1f)
+                    ) { Text("Export Burmese SRT") }
+                    OutlinedButton(
+                        onClick = { audioSubtitleExporter.launch(project.name.replace(Regex("[^A-Za-z0-9._-]"), "_") + "_audio_timed.srt") },
+                        enabled = parts.any { (it.audioDurationMs ?: 0L) > 0L && it.translatedText.isNotBlank() },
+                        modifier = Modifier.weight(1f)
+                    ) { Text("Audio-timed SRT") }
+                }
+                Text(
+                    "Audio-timed SRT uses each generated MP3 duration from its cue start. Longer speech may overlap the next cue; the export reports the overlap count.",
+                    color = Color(0xFF9299A8),
+                    style = MaterialTheme.typography.bodySmall
+                )
                 val translatedParts = parts.filter { it.translatedText.isNotBlank() }
                 Button(
                     onClick = {
