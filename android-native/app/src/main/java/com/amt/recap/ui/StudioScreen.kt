@@ -101,11 +101,8 @@ fun StudioScreen(project: ProjectEntity, projectDao: ProjectDao, onBack: () -> U
         if (uri != null) scope.launch {
             try {
                 val cues = parts.filter {
-                    !it.audioFilePath.isNullOrBlank() &&
-                        it.audioFilePath?.let(::File)?.exists() == true &&
-                        (it.audioDurationMs ?: 0L) > 0L &&
-                        it.translatedText.isNotBlank() &&
-                        it.audioRequestHash == createAudioRequestHash(it.translatedText, configuredEdgeVoice, configuredEdgeRate)
+                    it.hasCurrentAudio(configuredEdgeVoice, configuredEdgeRate) &&
+                        it.translatedText.isNotBlank()
                 }.sortedBy { it.startSeconds }
                 if (cues.isEmpty()) error("Audio duration ပါတဲ့ Burmese MP3 မရှိသေးပါ။")
                 val srt = cues.mapIndexed { index, cue ->
@@ -330,9 +327,8 @@ fun StudioScreen(project: ProjectEntity, projectDao: ProjectDao, onBack: () -> U
                     OutlinedButton(
                         onClick = { audioSubtitleExporter.launch(project.name.replace(Regex("[^A-Za-z0-9._-]"), "_") + "_audio_timed.srt") },
                         enabled = parts.any {
-                            (it.audioDurationMs ?: 0L) > 0L &&
-                                it.translatedText.isNotBlank() &&
-                                it.audioRequestHash == createAudioRequestHash(it.translatedText, configuredEdgeVoice, configuredEdgeRate)
+                            it.hasCurrentAudio(configuredEdgeVoice, configuredEdgeRate) &&
+                                it.translatedText.isNotBlank()
                         },
                         modifier = Modifier.weight(1f)
                     ) { Text("Audio-timed SRT") }
@@ -402,7 +398,7 @@ fun StudioScreen(project: ProjectEntity, projectDao: ProjectDao, onBack: () -> U
                     Spacer(Modifier.width(8.dp))
                     Text(if (isGeneratingAudio) "Generating MP3 $audioProgress / ${translatedParts.size}" else "Generate Burmese MP3 (${translatedParts.size} parts)")
                 }
-                Text("${parts.count { !it.audioFilePath.isNullOrBlank() && (it.audioDurationMs ?: 0L) > 0L }} / ${parts.size} parts have saved audio with duration metadata", color = Color(0xFF9299A8), style = MaterialTheme.typography.bodySmall)
+                Text("${parts.count { it.hasCurrentAudio(configuredEdgeVoice, configuredEdgeRate) }} / ${parts.size} parts have current audio for the selected text, voice and rate", color = Color(0xFF9299A8), style = MaterialTheme.typography.bodySmall)
             }
             if (parts.isNotEmpty()) {
                 Text("DIALOGUE EDITOR", color = Color(0xFF70E0C0), style = MaterialTheme.typography.labelLarge)
@@ -410,7 +406,7 @@ fun StudioScreen(project: ProjectEntity, projectDao: ProjectDao, onBack: () -> U
                 parts.forEach { part ->
                     part.audioFilePath?.let { audioPath ->
                         val audioFile = File(audioPath)
-                        if (audioFile.exists()) {
+                        if (audioFile.exists() && part.hasCurrentAudio(configuredEdgeVoice, configuredEdgeRate)) {
                             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Text("Part ${part.partNumber} · Audio ${formatAudioDuration(part.audioDurationMs ?: 0L)}", color = Color(0xFF9299A8), style = MaterialTheme.typography.bodySmall)
                                 OutlinedButton(
@@ -462,4 +458,12 @@ private fun formatSrtTimestamp(seconds: Double): String {
     val secs = (millis % 60_000) / 1000
     val remainder = millis % 1000
     return "%02d:%02d:%02d,%03d".format(hours, minutes, secs, remainder)
+}
+
+private fun DialoguePartEntity.hasCurrentAudio(voice: String, rate: Float): Boolean {
+    val path = audioFilePath ?: return false
+    return File(path).isFile &&
+        (audioDurationMs ?: 0L) > 0L &&
+        translatedText.isNotBlank() &&
+        audioRequestHash == createAudioRequestHash(translatedText, voice, rate)
 }
