@@ -303,11 +303,27 @@ fun StudioScreen(project: ProjectEntity, projectDao: ProjectDao, onBack: () -> U
                                 val voice = preferences.getString("edge_voice", "my-MM-ThihaNeural") ?: "my-MM-ThihaNeural"
                                 val rate = preferences.getFloat("edge_rate", 1.0f)
                                 translatedParts.forEachIndexed { index, cue ->
-                                    val destination = File(context.filesDir, "projects/${project.id}/audio/part_${cue.partNumber.toString().padStart(4, '0')}.mp3")
-                                    withContext(Dispatchers.IO) {
-                                        EdgeTtsGateway.synthesizeToFile(endpoint, cue.translatedText, voice, rate, destination)
+                                    val existingAudio = cue.audioFilePath?.let(::File)
+                                    if (existingAudio != null && existingAudio.exists() && (cue.audioDurationMs ?: 0L) > 0L) {
+                                        audioProgress = index + 1
+                                        return@forEachIndexed
                                     }
-                                    projectDao.updateDialoguePart(cue.copy(audioFilePath = destination.absolutePath))
+                                    val destination = File(context.filesDir, "projects/${project.id}/audio/part_${cue.partNumber.toString().padStart(4, '0')}.mp3")
+                                    val durationMs = withContext(Dispatchers.IO) {
+                                        EdgeTtsGateway.synthesizeToFile(endpoint, cue.translatedText, voice, rate, destination)
+                                        val retriever = MediaMetadataRetriever()
+                                        try {
+                                            retriever.setDataSource(destination.absolutePath)
+                                            retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
+                                                ?: error("Part ${cue.partNumber} MP3 duration ကို ဖတ်မရပါ။")
+                                        } finally {
+                                            retriever.release()
+                                        }
+                                    }
+                                    projectDao.updateDialoguePart(cue.copy(
+                                        audioFilePath = destination.absolutePath,
+                                        audioDurationMs = durationMs
+                                    ))
                                     audioProgress = index + 1
                                 }
                                 message = "MP3 အသံဖိုင် ${translatedParts.size} ခုကို Local မှာ သိမ်းပြီးပါပြီ။"
@@ -323,7 +339,7 @@ fun StudioScreen(project: ProjectEntity, projectDao: ProjectDao, onBack: () -> U
                     Spacer(Modifier.width(8.dp))
                     Text(if (isGeneratingAudio) "Generating MP3 $audioProgress / ${translatedParts.size}" else "Generate Burmese MP3 (${translatedParts.size} parts)")
                 }
-                Text("${parts.count { !it.audioFilePath.isNullOrBlank() }} / ${parts.size} parts have saved audio", color = Color(0xFF9299A8), style = MaterialTheme.typography.bodySmall)
+                Text("${parts.count { !it.audioFilePath.isNullOrBlank() && (it.audioDurationMs ?: 0L) > 0L }} / ${parts.size} parts have saved audio with duration metadata", color = Color(0xFF9299A8), style = MaterialTheme.typography.bodySmall)
             }
             if (parts.isNotEmpty()) {
                 Text("DIALOGUE EDITOR", color = Color(0xFF70E0C0), style = MaterialTheme.typography.labelLarge)
@@ -332,7 +348,9 @@ fun StudioScreen(project: ProjectEntity, projectDao: ProjectDao, onBack: () -> U
                     part.audioFilePath?.let { audioPath ->
                         val audioFile = File(audioPath)
                         if (audioFile.exists()) {
-                            OutlinedButton(
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text("Part ${part.partNumber} · Audio ${formatAudioDuration(part.audioDurationMs ?: 0L)}", color = Color(0xFF9299A8), style = MaterialTheme.typography.bodySmall)
+                                OutlinedButton(
                                 onClick = {
                                     audioPlayer.setMediaItem(MediaItem.fromUri(Uri.fromFile(audioFile)))
                                     audioPlayer.prepare()
@@ -340,6 +358,7 @@ fun StudioScreen(project: ProjectEntity, projectDao: ProjectDao, onBack: () -> U
                                 },
                                 modifier = Modifier.fillMaxWidth()
                             ) { Text("Play MP3 — Part ${part.partNumber}") }
+                            }
                         }
                     }
                     DialogueEditorCard(
@@ -354,6 +373,11 @@ fun StudioScreen(project: ProjectEntity, projectDao: ProjectDao, onBack: () -> U
             }
         }
     }
+}
+
+private fun formatAudioDuration(milliseconds: Long): String {
+    val totalSeconds = (milliseconds / 1000L).coerceAtLeast(0L)
+    return "%02d:%02d.%03d".format(totalSeconds / 60L, totalSeconds % 60L, milliseconds.coerceAtLeast(0L) % 1000L)
 }
 
 private fun formatTime(seconds: Double): String {
