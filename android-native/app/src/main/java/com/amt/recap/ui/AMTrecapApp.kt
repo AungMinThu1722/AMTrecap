@@ -1,5 +1,6 @@
 package com.amt.recap.ui
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -32,10 +33,12 @@ private enum class Tab { HOME, STUDIO, SETTINGS }
 @Composable
 fun AMTrecapApp(projectDao: ProjectDao) {
     var tab by remember { mutableStateOf(Tab.HOME) }
+    var selectedProjectId by remember { mutableStateOf<Long?>(null) }
     var showCreate by remember { mutableStateOf(false) }
     var name by remember { mutableStateOf("") }
     val projectFlow = remember(projectDao) { projectDao.observeProjects() }
     val projects by projectFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+    val selectedProject = projects.firstOrNull { it.id == selectedProjectId }
     val scope = rememberCoroutineScope()
 
     Scaffold(
@@ -105,12 +108,19 @@ fun AMTrecapApp(projectDao: ProjectDao) {
                     }
                 } else {
                     items(projects, key = { it.id }) { project ->
-                        Card(colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(18.dp)) {
+                        Card(
+                            modifier = Modifier.fillMaxWidth().clickable {
+                                selectedProjectId = project.id
+                                tab = Tab.STUDIO
+                            },
+                            colors = CardDefaults.cardColors(containerColor = Panel),
+                            shape = RoundedCornerShape(18.dp)
+                        ) {
                             Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Column(Modifier.weight(1f)) {
                                     Text(project.name, color = Color.White, fontWeight = FontWeight.SemiBold)
                                     Text("Created " + java.text.DateFormat.getDateInstance().format(java.util.Date(project.createdAt)), color = Muted, style = MaterialTheme.typography.bodySmall)
-                                    Text(project.workflowStage, color = Accent, style = MaterialTheme.typography.labelSmall)
+                                    Text(if (project.sourceVideoUri != null) "VIDEO IMPORTED" else project.workflowStage, color = Accent, style = MaterialTheme.typography.labelSmall)
                                 }
                                 TextButton(onClick = { scope.launch { projectDao.delete(project.id) } }) { Text("Delete", color = Color(0xFFFF8B8B)) }
                             }
@@ -118,7 +128,17 @@ fun AMTrecapApp(projectDao: ProjectDao) {
                     }
                 }
             }
-            Tab.STUDIO -> Placeholder("Studio", "Video import, dialogue splitting, script editing, TTS and rendering are next.", Modifier.padding(padding))
+            Tab.STUDIO -> {
+                if (selectedProject != null) {
+                    StudioScreen(selectedProject, projectDao) { tab = Tab.HOME }
+                } else {
+                    Column(Modifier.fillMaxSize().padding(padding).padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Text("Choose a project", color = Color.White, style = MaterialTheme.typography.headlineSmall)
+                        Text("Create a project first, then open it to import a video.", color = Muted)
+                        Button(onClick = { tab = Tab.HOME; showCreate = true }) { Text("Create project") }
+                    }
+                }
+            }
             Tab.SETTINGS -> Placeholder("Settings", "Manual Gemini and AssemblyAI keys, Edge TTS preferences and local storage settings.", Modifier.padding(padding))
         }
     }
@@ -131,7 +151,11 @@ fun AMTrecapApp(projectDao: ProjectDao) {
             confirmButton = {
                 TextButton(onClick = {
                     val clean = name.trim()
-                    if (clean.isNotEmpty()) scope.launch { projectDao.insert(ProjectEntity(name = clean)) }
+                    if (clean.isNotEmpty()) scope.launch {
+                        val id = projectDao.insert(ProjectEntity(name = clean))
+                        selectedProjectId = id
+                        tab = Tab.STUDIO
+                    }
                     name = ""
                     showCreate = false
                 }) { Text("Create") }

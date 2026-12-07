@@ -2,13 +2,19 @@
 
 Native Android implementation. The original React/Node app remains unchanged at repository root.
 
-## Initial increment
-- Kotlin + Jetpack Compose
+## Implemented
+- Kotlin + Jetpack Compose UI
 - Android 10+ (API 29)
 - Local Room project database
-- Native dashboard with project create/delete
-- Studio and Settings navigation placeholders
+- Native dashboard with create/open/delete project
+- Import video through Android's system document picker
+- Copy imported source video into app-private local project storage
+- Native Media3 playback in the project studio
 
-Media processing, dialogue detection, AI integrations, Edge TTS, subtitle composition and rendering are future porting increments. No feature is marked complete until implemented and build/device verified.
+## In progress
+- Dialogue splitting and transcription pipeline
+- Gemini / AssemblyAI integration with manually configured API keys
+- Edge TTS voice generation
+- Subtitle editing, audio synchronization and final rendering
 
-Open this directory in Android Studio. Use JDK 17 and Android SDK 36.
+Features are not marked complete until they build and are device-tested. Open this directory in Android Studio with JDK 17 and Android SDK 36.
