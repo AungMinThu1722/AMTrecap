@@ -294,6 +294,8 @@ fun StudioScreen(project: ProjectEntity, projectDao: ProjectDao, onBack: () -> U
                         val endpoint = preferences.getString("edge_gateway_endpoint", "").orEmpty()
                         if (endpoint.isBlank()) {
                             message = "Settings ထဲမှာ Edge TTS Gateway URL အရင်ထည့်ပါ။"
+                        } else if (ApiKeyStore.get(context, "edge_gateway").isNullOrBlank()) {
+                            message = "Settings ထဲမှာ Gateway API Key အရင်သိမ်းပါ။"
                         } else if (translatedParts.isEmpty()) {
                             message = "အသံထုတ်ရန် မြန်မာဘာသာပြန်စာသား မရှိသေးပါ။"
                         } else if (!isGeneratingAudio) scope.launch {
@@ -302,6 +304,8 @@ fun StudioScreen(project: ProjectEntity, projectDao: ProjectDao, onBack: () -> U
                             try {
                                 val voice = preferences.getString("edge_voice", "my-MM-ThihaNeural") ?: "my-MM-ThihaNeural"
                                 val rate = preferences.getFloat("edge_rate", 1.0f)
+                                val gatewayApiKey = ApiKeyStore.get(context, "edge_gateway")
+                                    ?: error("Gateway API Key မရှိပါ။")
                                 translatedParts.forEachIndexed { index, cue ->
                                     val existingAudio = cue.audioFilePath?.let(::File)
                                     if (existingAudio != null && existingAudio.exists() && (cue.audioDurationMs ?: 0L) > 0L) {
@@ -310,7 +314,7 @@ fun StudioScreen(project: ProjectEntity, projectDao: ProjectDao, onBack: () -> U
                                     }
                                     val destination = File(context.filesDir, "projects/${project.id}/audio/part_${cue.partNumber.toString().padStart(4, '0')}.mp3")
                                     val durationMs = withContext(Dispatchers.IO) {
-                                        EdgeTtsGateway.synthesizeToFile(endpoint, cue.translatedText, voice, rate, destination)
+                                        EdgeTtsGateway.synthesizeToFile(endpoint, cue.translatedText, voice, rate, destination, gatewayApiKey)
                                         val retriever = MediaMetadataRetriever()
                                         try {
                                             retriever.setDataSource(destination.absolutePath)
