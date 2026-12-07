@@ -36,6 +36,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.security.MessageDigest
 import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -57,6 +58,8 @@ fun StudioScreen(project: ProjectEntity, projectDao: ProjectDao, onBack: () -> U
         project.sourceVideoUri?.let(::File)?.takeIf { it.exists() }
     }
     val preferences = remember { context.getSharedPreferences("amtrecap_settings", android.content.Context.MODE_PRIVATE) }
+    val configuredEdgeVoice = preferences.getString("edge_voice", "my-MM-ThihaNeural") ?: "my-MM-ThihaNeural"
+    val configuredEdgeRate = preferences.getFloat("edge_rate", 1.0f)
     val audioPlayer = remember { ExoPlayer.Builder(context).build() }
     DisposableEffect(audioPlayer) { onDispose { audioPlayer.release() } }
     val player = remember(videoFile?.absolutePath) {
@@ -99,8 +102,10 @@ fun StudioScreen(project: ProjectEntity, projectDao: ProjectDao, onBack: () -> U
             try {
                 val cues = parts.filter {
                     !it.audioFilePath.isNullOrBlank() &&
+                        it.audioFilePath?.let(::File)?.exists() == true &&
                         (it.audioDurationMs ?: 0L) > 0L &&
-                        it.translatedText.isNotBlank()
+                        it.translatedText.isNotBlank() &&
+                        it.audioRequestHash == createAudioRequestHash(it.translatedText, configuredEdgeVoice, configuredEdgeRate)
                 }.sortedBy { it.startSeconds }
                 if (cues.isEmpty()) error("Audio duration ပါတဲ့ Burmese MP3 မရှိသေးပါ။")
                 val srt = cues.mapIndexed { index, cue ->
@@ -324,7 +329,11 @@ fun StudioScreen(project: ProjectEntity, projectDao: ProjectDao, onBack: () -> U
                     ) { Text("Export Burmese SRT") }
                     OutlinedButton(
                         onClick = { audioSubtitleExporter.launch(project.name.replace(Regex("[^A-Za-z0-9._-]"), "_") + "_audio_timed.srt") },
-                        enabled = parts.any { (it.audioDurationMs ?: 0L) > 0L && it.translatedText.isNotBlank() },
+                        enabled = parts.any {
+                            (it.audioDurationMs ?: 0L) > 0L &&
+                                it.translatedText.isNotBlank() &&
+                                it.audioRequestHash == createAudioRequestHash(it.translatedText, configuredEdgeVoice, configuredEdgeRate)
+                        },
                         modifier = Modifier.weight(1f)
                     ) { Text("Audio-timed SRT") }
                 }
@@ -347,13 +356,17 @@ fun StudioScreen(project: ProjectEntity, projectDao: ProjectDao, onBack: () -> U
                             isGeneratingAudio = true
                             audioProgress = 0
                             try {
-                                val voice = preferences.getString("edge_voice", "my-MM-ThihaNeural") ?: "my-MM-ThihaNeural"
-                                val rate = preferences.getFloat("edge_rate", 1.0f)
+                                val voice = configuredEdgeVoice
+                                val rate = configuredEdgeRate
                                 val gatewayApiKey = ApiKeyStore.get(context, "edge_gateway")
                                     ?: error("Gateway API Key မရှိပါ။")
                                 translatedParts.forEachIndexed { index, cue ->
+                                    val expectedRequestHash = createAudioRequestHash(cue.translatedText, voice, rate)
                                     val existingAudio = cue.audioFilePath?.let(::File)
-                                    if (existingAudio != null && existingAudio.exists() && (cue.audioDurationMs ?: 0L) > 0L) {
+                                    if (existingAudio != null && existingAudio.exists() &&
+                                        (cue.audioDurationMs ?: 0L) > 0L &&
+                                        cue.audioRequestHash == expectedRequestHash
+                                    ) {
                                         audioProgress = index + 1
                                         return@forEachIndexed
                                     }
@@ -371,7 +384,8 @@ fun StudioScreen(project: ProjectEntity, projectDao: ProjectDao, onBack: () -> U
                                     }
                                     projectDao.updateDialoguePart(cue.copy(
                                         audioFilePath = destination.absolutePath,
-                                        audioDurationMs = durationMs
+                                        audioDurationMs = durationMs,
+                                        audioRequestHash = expectedRequestHash
                                     ))
                                     audioProgress = index + 1
                                 }
@@ -422,6 +436,13 @@ fun StudioScreen(project: ProjectEntity, projectDao: ProjectDao, onBack: () -> U
             }
         }
     }
+}
+
+private fun createAudioRequestHash(text: String, voice: String, rate: Float): String {
+    val payload = "$voice\\u0000$rate\\u0000$text"
+    return MessageDigest.getInstance("SHA-256")
+        .digest(payload.toByteArray(Charsets.UTF_8))
+        .joinToString("") { "%02x".format(it) }
 }
 
 private fun formatAudioDuration(milliseconds: Long): String {
