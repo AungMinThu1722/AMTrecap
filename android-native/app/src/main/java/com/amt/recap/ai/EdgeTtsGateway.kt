@@ -12,8 +12,10 @@ object EdgeTtsGateway {
         text: String,
         voice: String,
         rateMultiplier: Float,
-        destination: File
+        destination: File,
+        apiKey: String
     ) {
+        require(apiKey.isNotBlank()) { "Settings မှာ Gateway API Key အရင်သိမ်းပါ။" }
         require(endpoint.startsWith("https://") || endpoint.startsWith("http://")) {
             "Settings မှာ Edge TTS gateway URL ကို မှန်ကန်စွာ ထည့်ပါ။"
         }
@@ -34,6 +36,7 @@ object EdgeTtsGateway {
             connection.doOutput = true
             connection.setRequestProperty("Content-Type", "application/json; charset=utf-8")
             connection.setRequestProperty("Accept", "audio/mpeg, application/json")
+            connection.setRequestProperty("X-API-Key", apiKey)
             val bytes = request.toString().toByteArray(Charsets.UTF_8)
             connection.setFixedLengthStreamingMode(bytes.size)
             connection.outputStream.use { it.write(bytes) }
