@@ -31,6 +31,8 @@ import com.amt.recap.data.DialoguePartEntity
 import com.amt.recap.data.ProjectDao
 import com.amt.recap.data.ProjectEntity
 import com.amt.recap.media.DialogueSplitEngine
+import com.amt.recap.media.VideoRenderEngine
+import androidx.media3.common.util.UnstableApi
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
@@ -39,7 +41,7 @@ import java.io.File
 import java.security.MessageDigest
 import java.util.Locale
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, UnstableApi::class)
 @Composable
 fun StudioScreen(project: ProjectEntity, projectDao: ProjectDao, onBack: () -> Unit) {
     val context = LocalContext.current
@@ -49,6 +51,8 @@ fun StudioScreen(project: ProjectEntity, projectDao: ProjectDao, onBack: () -> U
     var isTranscribing by remember { mutableStateOf(false) }
     var isTranslating by remember { mutableStateOf(false) }
     var isGeneratingAudio by remember { mutableStateOf(false) }
+    var isRendering by remember { mutableStateOf(false) }
+    var renderedVideoFile by remember { mutableStateOf<File?>(null) }
     var audioProgress by remember { mutableIntStateOf(0) }
     var message by remember { mutableStateOf<String?>(null) }
     var minSilence by remember { mutableFloatStateOf(0.5f) }
@@ -93,6 +97,22 @@ fun StudioScreen(project: ProjectEntity, projectDao: ProjectDao, onBack: () -> U
                 message = "SRT subtitle ကို export လုပ်ပြီးပါပြီ။"
             } catch (error: Exception) {
                 message = error.message ?: "SRT export မအောင်မြင်ပါ။"
+            }
+        }
+    }
+
+    val renderedVideoExporter = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("video/mp4")) { uri: Uri? ->
+        val source = renderedVideoFile
+        if (uri != null && source != null && source.isFile) scope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    context.contentResolver.openOutputStream(uri)?.use { output ->
+                        source.inputStream().use { input -> input.copyTo(output) }
+                    } ?: error("Export destination ကို ဖွင့်လို့မရပါ။")
+                }
+                message = "Rendered MP4 ကို ရွေးချယ်ထားတဲ့နေရာမှာ သိမ်းပြီးပါပြီ။"
+            } catch (error: Exception) {
+                message = error.message ?: "MP4 ကို export မလုပ်နိုင်ပါ။"
             }
         }
     }
@@ -399,6 +419,42 @@ fun StudioScreen(project: ProjectEntity, projectDao: ProjectDao, onBack: () -> U
                     Text(if (isGeneratingAudio) "Generating MP3 $audioProgress / ${translatedParts.size}" else "Generate Burmese MP3 (${translatedParts.size} parts)")
                 }
                 Text("${parts.count { it.hasCurrentAudio(configuredEdgeVoice, configuredEdgeRate) }} / ${parts.size} parts have current audio for the selected text, voice and rate", color = Color(0xFF9299A8), style = MaterialTheme.typography.bodySmall)
+                Button(
+                    onClick = {
+                        val source = videoFile
+                        val currentAudio = parts.filter { it.hasCurrentAudio(configuredEdgeVoice, configuredEdgeRate) }
+                        if (source == null) {
+                            message = "အရင်ဆုံး source video ကို import လုပ်ပါ။"
+                        } else if (currentAudio.isEmpty()) {
+                            message = "လက်ရှိစာသား၊ voice နဲ့ rate အတွက် ကိုက်ညီတဲ့ MP3 မရှိသေးပါ။"
+                        } else if (!isRendering) scope.launch {
+                            isRendering = true
+                            message = "Dubbed MP4 ကို ဖုန်းပေါ်မှာ render လုပ်နေပါတယ်။ Video အရှည်နဲ့ ဖုန်းစွမ်းဆောင်ရည်ပေါ်မူတည်ပြီး အချိန်ကြာနိုင်ပါတယ်။"
+                            try {
+                                val safeName = project.name.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "AMTrecap" }
+                                val destination = File(context.filesDir, "projects/${project.id}/rendered/${safeName}_dubbed.mp4")
+                                VideoRenderEngine.renderDubbedVideo(context, source, currentAudio, destination)
+                                renderedVideoFile = destination
+                                message = "Dubbed MP4 render ပြီးပါပြီ။ အပြင်သို့သိမ်းရန် နေရာရွေးပါ။"
+                                renderedVideoExporter.launch("${safeName}_dubbed.mp4")
+                            } catch (error: Exception) {
+                                message = error.message ?: "Video rendering မအောင်မြင်ပါ။"
+                            } finally {
+                                isRendering = false
+                            }
+                        }
+                    },
+                    enabled = !isRendering && !isGeneratingAudio && !isTranscribing && !isTranslating && videoFile != null,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    if (isRendering) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                    else Text("Render dubbed MP4")
+                }
+                Text(
+                    "Current v1 render keeps the source video, replaces its original audio with the generated Burmese MP3 cues, and exports MP4. Subtitle burn-in, BGM and logo overlays are not included yet.",
+                    color = Color(0xFFE3B66D),
+                    style = MaterialTheme.typography.bodySmall
+                )
             }
             if (parts.isNotEmpty()) {
                 Text("DIALOGUE EDITOR", color = Color(0xFF70E0C0), style = MaterialTheme.typography.labelLarge)
