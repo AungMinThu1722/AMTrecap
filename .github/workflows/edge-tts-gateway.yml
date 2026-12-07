@@ -1,0 +1,21 @@
+name: Edge TTS Gateway
+on:
+  push:
+    branches: [android-native]
+    paths:
+      - "edge-tts-gateway/**"
+      - ".github/workflows/edge-tts-gateway.yml"
+  pull_request:
+    paths:
+      - "edge-tts-gateway/**"
+      - ".github/workflows/edge-tts-gateway.yml"
+  workflow_dispatch:
+
+jobs:
+  docker-build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Build gateway container
+        run: docker build -t amtrecap-edge-tts:ci ./edge-tts-gateway
