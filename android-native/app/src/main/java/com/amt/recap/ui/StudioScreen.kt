@@ -176,17 +176,15 @@ fun StudioScreen(project: ProjectEntity, projectDao: ProjectDao, onBack: () -> U
                 else Text("Detect Dialogue Splits")
             }
             Text("${parts.size} dialogue cues", color = Color.White, style = MaterialTheme.typography.titleMedium)
-            parts.forEach { part ->
-                Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF151923))) {
-                    Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text("Dialogue #${part.partNumber}", color = Color.White)
-                            Text("${formatTime(part.startSeconds)} – ${formatTime(part.endSeconds)}  ·  ${"%.1f".format(part.durationSeconds)}s", color = Color(0xFF9299A8), style = MaterialTheme.typography.bodySmall)
-                        }
-                        TextButton(onClick = { player?.seekTo((part.startSeconds * 1000).toLong()); player?.play() }) {
-                            Text("Preview", color = Color(0xFF70E0C0))
-                        }
-                    }
+            if (parts.isNotEmpty()) {
+                Text("DIALOGUE EDITOR", color = Color(0xFF70E0C0), style = MaterialTheme.typography.labelLarge)
+                Text("Source text, Burmese dubbing and cue timing can be edited independently. Save each part to keep changes locally.", color = Color(0xFF9299A8), style = MaterialTheme.typography.bodySmall)
+                parts.forEach { part ->
+                    DialogueEditorCard(
+                        part = part,
+                        onPreview = { player?.seekTo((part.startSeconds * 1000).toLong()); player?.play() },
+                        onSave = { edited -> scope.launch { projectDao.updateDialoguePart(edited); message = "Dialogue #${part.partNumber} ကို သိမ်းပြီးပါပြီ။" } }
+                    )
                 }
             }
             if (parts.isNotEmpty()) {
