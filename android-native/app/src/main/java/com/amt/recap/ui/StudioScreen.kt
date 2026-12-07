@@ -68,6 +68,26 @@ fun StudioScreen(project: ProjectEntity, projectDao: ProjectDao, onBack: () -> U
         projectDao.observeDialogueParts(project.id).collectLatest { parts = it }
     }
 
+    val subtitleExporter = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/x-subrip")) { uri: Uri? ->
+        if (uri != null) scope.launch {
+            try {
+                val cues = parts.filter { it.translatedText.isNotBlank() || it.sourceText.isNotBlank() }
+                val srt = cues.mapIndexed { index, cue ->
+                    val line = cue.translatedText.ifBlank { cue.sourceText }.replace("\r", "").replace("\n", " ")
+                    (index + 1).toString() + "\n" + formatSrtTimestamp(cue.startSeconds) + " --> " +
+                        formatSrtTimestamp(cue.endSeconds) + "\n" + line
+                }.joinToString("\n\n") + "\n"
+                withContext(Dispatchers.IO) {
+                    context.contentResolver.openOutputStream(uri)?.bufferedWriter(Charsets.UTF_8)?.use { it.write(srt) }
+                        ?: error("SRT ဖိုင်ကို သိမ်းလို့မရပါ။")
+                }
+                message = "SRT subtitle ကို export လုပ်ပြီးပါပြီ။"
+            } catch (error: Exception) {
+                message = error.message ?: "SRT export မအောင်မြင်ပါ။"
+            }
+        }
+    }
+
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null) scope.launch {
             isImporting = true
@@ -258,6 +278,12 @@ fun StudioScreen(project: ProjectEntity, projectDao: ProjectDao, onBack: () -> U
                 Text("AssemblyAI transcription and Gemini translation use your saved API keys. Check provider pricing before running.", color = Color(0xFF9299A8), style = MaterialTheme.typography.bodySmall)
             }
             if (parts.isNotEmpty()) {
+                OutlinedButton(
+                    onClick = { subtitleExporter.launch(project.name.replace(Regex("[^A-Za-z0-9._-]"), "_") + ".srt") },
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text("Export Burmese SRT") }
+            }
+            if (parts.isNotEmpty()) {
                 Text("DIALOGUE EDITOR", color = Color(0xFF70E0C0), style = MaterialTheme.typography.labelLarge)
                 Text("Source text, Burmese dubbing and cue timing can be edited independently. Save each part to keep changes locally.", color = Color(0xFF9299A8), style = MaterialTheme.typography.bodySmall)
                 parts.forEach { part ->
@@ -278,4 +304,13 @@ fun StudioScreen(project: ProjectEntity, projectDao: ProjectDao, onBack: () -> U
 private fun formatTime(seconds: Double): String {
     val total = seconds.toInt().coerceAtLeast(0)
     return "%02d:%02d".format(total / 60, total % 60)
+}
+
+private fun formatSrtTimestamp(seconds: Double): String {
+    val millis = (seconds.coerceAtLeast(0.0) * 1000).toLong()
+    val hours = millis / 3_600_000
+    val minutes = (millis % 3_600_000) / 60_000
+    val secs = (millis % 60_000) / 1000
+    val remainder = millis % 1000
+    return "%02d:%02d:%02d,%03d".format(hours, minutes, secs, remainder)
 }
