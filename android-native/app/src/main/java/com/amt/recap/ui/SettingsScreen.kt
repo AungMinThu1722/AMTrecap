@@ -29,6 +29,7 @@ fun SettingsScreen(modifier: Modifier = Modifier) {
     var hasGemini by remember { mutableStateOf(ApiKeyStore.has(context, "gemini")) }
     var hasAssembly by remember { mutableStateOf(ApiKeyStore.has(context, "assemblyai")) }
     var message by remember { mutableStateOf<String?>(null) }
+    var gatewayEndpoint by remember { mutableStateOf(preferences.getString("edge_gateway_endpoint", "") ?: "") }
     var selectedVoice by remember {
         mutableStateOf(preferences.getString("edge_voice", burmeseVoices.first().id) ?: burmeseVoices.first().id)
     }
@@ -74,8 +75,23 @@ fun SettingsScreen(modifier: Modifier = Modifier) {
                     Text("1.00×", color = Color(0xFF9299A8), style = MaterialTheme.typography.bodySmall)
                     Text("1.25×", color = Color(0xFF9299A8), style = MaterialTheme.typography.bodySmall)
                 }
+                OutlinedTextField(
+                    value = gatewayEndpoint,
+                    onValueChange = { gatewayEndpoint = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("Edge TTS Gateway URL") },
+                    placeholder = { Text("https://your-edge-tts-server") },
+                    singleLine = true
+                )
+                Button(
+                    onClick = {
+                        preferences.edit().putString("edge_gateway_endpoint", gatewayEndpoint.trim().trimEnd('/')).apply()
+                        message = "Edge TTS gateway URL ကို သိမ်းပြီးပါပြီ။"
+                    },
+                    enabled = gatewayEndpoint.isBlank() || gatewayEndpoint.startsWith("https://") || gatewayEndpoint.startsWith("http://")
+                ) { Text("Save voice settings") }
                 Text(
-                    "Voice နှင့် speed ရွေးချယ်မှုများကို ဒီဖုန်းထဲမှာ သိမ်းထားပါတယ်။ Edge TTS audio generation ကို နောက်အဆင့်မှာ ချိတ်ဆက်စမ်းသပ်ပါမယ်။",
+                    "Edge TTS compatible gateway ၏ base URL ကို ထည့်ပါ။ App က /v1/synthesize ကို ခေါ်ပြီး MP3 ကို ဖုန်းထဲသိမ်းပါမယ်။ Gateway URL မထည့်ထားလျှင် အသံထုတ်ခြင်း မလုပ်နိုင်ပါ။",
                     color = Color(0xFFE3B66D),
                     style = MaterialTheme.typography.bodySmall
                 )
