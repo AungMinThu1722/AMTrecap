@@ -56,7 +56,9 @@ object VideoRenderEngine {
         val videoItem = EditedMediaItem.Builder(
             MediaItem.fromUri(Uri.fromFile(sourceVideo))
         ).setRemoveAudio(true).build()
-        val videoSequence = EditedMediaItemSequence.withVideoFrom(listOf(videoItem))
+        val videoSequence = EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_VIDEO))
+            .addItem(videoItem)
+            .build()
 
         val audioSequences = audioParts.mapNotNull { part ->
             val startMs = (part.startSeconds * 1000.0).toLong().coerceAtLeast(0L)
@@ -74,7 +76,11 @@ object VideoRenderEngine {
             }
             val editedAudio = EditedMediaItem.Builder(mediaItemBuilder.build()).build()
             val sequenceBuilder = EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_AUDIO))
-            if (startMs > 0L) sequenceBuilder.addGap(startMs * 1_000L)
+            if (startMs > 0L) {
+                // An initial audio gap must explicitly create a silent audio track.
+                sequenceBuilder.experimentalSetForceAudioTrack(true)
+                sequenceBuilder.addGap(startMs * 1_000L)
+            }
             sequenceBuilder.addItem(editedAudio)
             sequenceBuilder.build()
         }
