@@ -22,6 +22,8 @@ Native Android implementation. The original React/Node app remains unchanged at 
 
 ## Edge TTS gateway configuration
 
+A deployable authenticated gateway implementation is included in `edge-tts-gateway/`. It uses the maintained Python `edge-tts` package (pinned to 7.4.2), exposes `/health` and `/v1/synthesize`, and requires an API key. See `edge-tts-gateway/README.md` for Docker setup.
+
 The Android client calls `POST {base-url}/v1/synthesize`. Configure the gateway base URL in Settings. The request JSON contains:
 
 ```json
@@ -33,7 +35,7 @@ The Android client calls `POST {base-url}/v1/synthesize`. Configure the gateway 
 }
 ```
 
-The gateway should return MP3 bytes with an `audio/mpeg` content type. A JSON response with base64 `audio` or `data` is also accepted.
+The gateway must require the `X-API-Key` header and return MP3 bytes with an `audio/mpeg` content type. Save the same key in Android Settings; the app encrypts it with Android Keystore.
 
 This is an HTTP adapter for an Edge TTS-compatible gateway, not a claim that the unofficial Microsoft Edge WebSocket protocol is implemented directly inside Android. The gateway must be deployed and reachable by the device. Microsoft may change that unofficial protocol, so synthesis must be tested against the actual gateway before production use.
 
