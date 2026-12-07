@@ -23,6 +23,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.MediaItem
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
+import com.amt.recap.ai.EdgeTtsGateway
 import com.amt.recap.ai.AssemblyAiTranscriber
 import com.amt.recap.ai.GeminiTranslator
 import com.amt.recap.security.ApiKeyStore
@@ -46,6 +47,8 @@ fun StudioScreen(project: ProjectEntity, projectDao: ProjectDao, onBack: () -> U
     var isSplitting by remember { mutableStateOf(false) }
     var isTranscribing by remember { mutableStateOf(false) }
     var isTranslating by remember { mutableStateOf(false) }
+    var isGeneratingAudio by remember { mutableStateOf(false) }
+    var audioProgress by remember { mutableIntStateOf(0) }
     var message by remember { mutableStateOf<String?>(null) }
     var minSilence by remember { mutableFloatStateOf(0.5f) }
     var maxDuration by remember { mutableFloatStateOf(8f) }
@@ -53,6 +56,9 @@ fun StudioScreen(project: ProjectEntity, projectDao: ProjectDao, onBack: () -> U
     val videoFile = remember(project.sourceVideoUri) {
         project.sourceVideoUri?.let(::File)?.takeIf { it.exists() }
     }
+    val preferences = remember { context.getSharedPreferences("amtrecap_settings", android.content.Context.MODE_PRIVATE) }
+    val audioPlayer = remember { ExoPlayer.Builder(context).build() }
+    DisposableEffect(audioPlayer) { onDispose { audioPlayer.release() } }
     val player = remember(videoFile?.absolutePath) {
         videoFile?.let { file ->
             ExoPlayer.Builder(context).build().apply {
@@ -282,11 +288,60 @@ fun StudioScreen(project: ProjectEntity, projectDao: ProjectDao, onBack: () -> U
                     onClick = { subtitleExporter.launch(project.name.replace(Regex("[^A-Za-z0-9._-]"), "_") + ".srt") },
                     modifier = Modifier.fillMaxWidth()
                 ) { Text("Export Burmese SRT") }
+                val translatedParts = parts.filter { it.translatedText.isNotBlank() }
+                Button(
+                    onClick = {
+                        val endpoint = preferences.getString("edge_gateway_endpoint", "").orEmpty()
+                        if (endpoint.isBlank()) {
+                            message = "Settings ထဲမှာ Edge TTS Gateway URL အရင်ထည့်ပါ။"
+                        } else if (translatedParts.isEmpty()) {
+                            message = "အသံထုတ်ရန် မြန်မာဘာသာပြန်စာသား မရှိသေးပါ။"
+                        } else if (!isGeneratingAudio) scope.launch {
+                            isGeneratingAudio = true
+                            audioProgress = 0
+                            try {
+                                val voice = preferences.getString("edge_voice", "my-MM-ThihaNeural") ?: "my-MM-ThihaNeural"
+                                val rate = preferences.getFloat("edge_rate", 1.0f)
+                                translatedParts.forEachIndexed { index, cue ->
+                                    val destination = File(context.filesDir, "projects/\${project.id}/audio/part_\${cue.partNumber.toString().padStart(4, '0')}.mp3")
+                                    withContext(Dispatchers.IO) {
+                                        EdgeTtsGateway.synthesizeToFile(endpoint, cue.translatedText, voice, rate, destination)
+                                    }
+                                    projectDao.updateDialoguePart(cue.copy(audioFilePath = destination.absolutePath))
+                                    audioProgress = index + 1
+                                }
+                                message = "MP3 အသံဖိုင် \${translatedParts.size} ခုကို Local မှာ သိမ်းပြီးပါပြီ။"
+                            } catch (error: Exception) {
+                                message = error.message ?: "Edge TTS အသံထုတ်ခြင်း မအောင်မြင်ပါ။"
+                            } finally { isGeneratingAudio = false }
+                        }
+                    },
+                    enabled = !isGeneratingAudio && !isTranscribing && !isTranslating && !isSplitting,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    if (isGeneratingAudio) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                    Spacer(Modifier.width(8.dp))
+                    Text(if (isGeneratingAudio) "Generating MP3 $audioProgress / \${translatedParts.size}" else "Generate Burmese MP3 (\${translatedParts.size} parts)")
+                }
+                Text("\${parts.count { !it.audioFilePath.isNullOrBlank() }} / \${parts.size} parts have saved audio", color = Color(0xFF9299A8), style = MaterialTheme.typography.bodySmall)
             }
             if (parts.isNotEmpty()) {
                 Text("DIALOGUE EDITOR", color = Color(0xFF70E0C0), style = MaterialTheme.typography.labelLarge)
                 Text("Source text, Burmese dubbing and cue timing can be edited independently. Save each part to keep changes locally.", color = Color(0xFF9299A8), style = MaterialTheme.typography.bodySmall)
                 parts.forEach { part ->
+                    part.audioFilePath?.let { audioPath ->
+                        val audioFile = File(audioPath)
+                        if (audioFile.exists()) {
+                            OutlinedButton(
+                                onClick = {
+                                    audioPlayer.setMediaItem(MediaItem.fromUri(Uri.fromFile(audioFile)))
+                                    audioPlayer.prepare()
+                                    audioPlayer.play()
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) { Text("Play MP3 — Part \${part.partNumber}") }
+                        }
+                    }
                     DialogueEditorCard(
                         part = part,
                         onPreview = { player?.seekTo((part.startSeconds * 1000).toLong()); player?.play() },
