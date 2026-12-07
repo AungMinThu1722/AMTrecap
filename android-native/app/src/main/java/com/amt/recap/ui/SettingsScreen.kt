@@ -30,6 +30,8 @@ fun SettingsScreen(modifier: Modifier = Modifier) {
     var hasAssembly by remember { mutableStateOf(ApiKeyStore.has(context, "assemblyai")) }
     var message by remember { mutableStateOf<String?>(null) }
     var gatewayEndpoint by remember { mutableStateOf(preferences.getString("edge_gateway_endpoint", "") ?: "") }
+    var gatewayApiKey by remember { mutableStateOf("") }
+    var hasGatewayApiKey by remember { mutableStateOf(ApiKeyStore.has(context, "edge_gateway")) }
     var selectedVoice by remember {
         mutableStateOf(preferences.getString("edge_voice", burmeseVoices.first().id) ?: burmeseVoices.first().id)
     }
@@ -83,13 +85,43 @@ fun SettingsScreen(modifier: Modifier = Modifier) {
                     placeholder = { Text("https://your-edge-tts-server") },
                     singleLine = true
                 )
-                Button(
-                    onClick = {
-                        preferences.edit().putString("edge_gateway_endpoint", gatewayEndpoint.trim().trimEnd('/')).apply()
-                        message = "Edge TTS gateway URL ကို သိမ်းပြီးပါပြီ။"
-                    },
-                    enabled = gatewayEndpoint.isBlank() || gatewayEndpoint.startsWith("https://") || gatewayEndpoint.startsWith("http://")
-                ) { Text("Save voice settings") }
+                OutlinedTextField(
+                    value = gatewayApiKey,
+                    onValueChange = { gatewayApiKey = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("Gateway API Key") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    singleLine = true
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = {
+                            preferences.edit().putString("edge_gateway_endpoint", gatewayEndpoint.trim().trimEnd('/')).apply()
+                            if (gatewayApiKey.isNotBlank()) {
+                                ApiKeyStore.save(context, "edge_gateway", gatewayApiKey)
+                                hasGatewayApiKey = ApiKeyStore.has(context, "edge_gateway")
+                                gatewayApiKey = ""
+                            }
+                            message = "Edge TTS gateway settings ကို သိမ်းပြီးပါပြီ။"
+                        },
+                        enabled = (gatewayEndpoint.isBlank() || gatewayEndpoint.startsWith("https://") || gatewayEndpoint.startsWith("http://")) &&
+                            (gatewayApiKey.isBlank() || gatewayApiKey.length >= 16)
+                    ) { Text("Save voice settings") }
+                    TextButton(
+                        onClick = {
+                            ApiKeyStore.save(context, "edge_gateway", "")
+                            hasGatewayApiKey = false
+                            message = "Gateway API key ကို ဖယ်ရှားပြီးပါပြီ။"
+                        },
+                        enabled = hasGatewayApiKey
+                    ) { Text("Remove key") }
+                }
+                Text(
+                    if (hasGatewayApiKey) "Gateway API key ကို ဒီဖုန်းမှာ လုံခြုံစွာ သိမ်းထားပါတယ်။"
+                    else "Gateway API key မသိမ်းရသေးပါ။",
+                    color = if (hasGatewayApiKey) Color(0xFF70E0C0) else Color(0xFFE3B66D),
+                    style = MaterialTheme.typography.bodySmall
+                )
                 Text(
                     "Edge TTS compatible gateway ၏ base URL ကို ထည့်ပါ။ App က /v1/synthesize ကို ခေါ်ပြီး MP3 ကို ဖုန်းထဲသိမ်းပါမယ်။ Gateway URL မထည့်ထားလျှင် အသံထုတ်ခြင်း မလုပ်နိုင်ပါ။",
                     color = Color(0xFFE3B66D),
