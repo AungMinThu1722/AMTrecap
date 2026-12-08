@@ -68,6 +68,9 @@ fun StudioScreen(project: ProjectEntity, projectDao: ProjectDao, onBack: () -> U
     var bgmFile by remember(project.id) {
         mutableStateOf(preferences.getString("project_${project.id}_bgm_path", null)?.let(::File)?.takeIf { it.isFile })
     }
+    var logoFile by remember(project.id) {
+        mutableStateOf(preferences.getString("project_${project.id}_logo_path", null)?.let(::File)?.takeIf { it.isFile })
+    }
     val configuredEdgeVoice = preferences.getString("edge_voice", "my-MM-ThihaNeural") ?: "my-MM-ThihaNeural"
     val configuredEdgeRate = preferences.getFloat("edge_rate", 1.0f)
     val audioPlayer = remember { ExoPlayer.Builder(context).build() }
@@ -151,6 +154,32 @@ fun StudioScreen(project: ProjectEntity, projectDao: ProjectDao, onBack: () -> U
                 }
             } catch (error: Exception) {
                 message = error.message ?: "Audio-timed SRT export မအောင်မြင်ပါ။"
+            }
+        }
+    }
+
+    val logoPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        if (uri != null) scope.launch {
+            try {
+                val copied = withContext(Dispatchers.IO) {
+                    val displayName = context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+                        val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        if (cursor.moveToFirst() && index >= 0) cursor.getString(index) else null
+                    } ?: "logo.png"
+                    val extension = displayName.substringAfterLast('.', "png").lowercase(Locale.US)
+                        .replace(Regex("[^a-z0-9]"), "").take(8).ifBlank { "png" }
+                    val directory = File(context.filesDir, "projects/${project.id}/assets").apply { mkdirs() }
+                    val destination = File(directory, "logo.$extension")
+                    context.contentResolver.openInputStream(uri)?.use { input ->
+                        destination.outputStream().use { output -> input.copyTo(output) }
+                    } ?: error("Logo image ကို ဖတ်လို့မရပါ။")
+                    destination
+                }
+                logoFile = copied
+                preferences.edit().putString("project_${project.id}_logo_path", copied.absolutePath).apply()
+                message = "Logo image ကို Project ထဲမှာ သိမ်းပြီးပါပြီ။"
+            } catch (error: Exception) {
+                message = error.message ?: "Logo image ထည့်မရပါ။"
             }
         }
     }
@@ -476,6 +505,19 @@ fun StudioScreen(project: ProjectEntity, projectDao: ProjectDao, onBack: () -> U
                     }
                 }
                 bgmFile?.let { Text("BGM: ${it.name}", color = Color(0xFF9299A8), style = MaterialTheme.typography.bodySmall) }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedButton(onClick = { logoPicker.launch(arrayOf("image/*")) }, modifier = Modifier.weight(1f)) {
+                        Text(if (logoFile?.isFile == true) "Change logo" else "Add logo")
+                    }
+                    if (logoFile?.isFile == true) {
+                        TextButton(onClick = {
+                            logoFile = null
+                            preferences.edit().remove("project_${project.id}_logo_path").apply()
+                            message = "Logo ကို Project မှ ဖယ်ရှားပြီးပါပြီ။"
+                        }) { Text("Remove") }
+                    }
+                }
+                logoFile?.let { Text("Logo: ${it.name} · ဗီဒီယို၏ အပေါ်ညာဘက်တွင် အရွယ်အစား 18% ဖြင့်ပြမည်။", color = Color(0xFF9299A8), style = MaterialTheme.typography.bodySmall) }
                 Text("BGM volume: ${(bgmVolume * 100).toInt()}%", color = Color.White)
                 Slider(value = bgmVolume, onValueChange = {
                     bgmVolume = it
@@ -499,7 +541,7 @@ fun StudioScreen(project: ProjectEntity, projectDao: ProjectDao, onBack: () -> U
                                 val destination = File(context.filesDir, "projects/${project.id}/rendered/${safeName}_dubbed.mp4")
                                 VideoRenderEngine.renderDubbedVideo(
                                     context, source, currentAudio, destination, configuredEdgeVoice, configuredEdgeRate,
-                                    originalAudioVolume, voiceVolume, bgmFile, bgmVolume
+                                    originalAudioVolume, voiceVolume, bgmFile, bgmVolume, logoFile
                                 )
                                 renderedVideoFile = destination
                                 message = "မြန်မာအသံနဲ့ စာတန်းထိုးပါဝင်တဲ့ Dubbed MP4 render ပြီးပါပြီ။ အပြင်သို့သိမ်းရန် နေရာရွေးပါ။"
