@@ -89,22 +89,20 @@ function computeBgmOffsetSec(job: VideoJob, part: DialoguePart): number {
   return offset;
 }
 
-// One font size for the whole video: the largest size at which EVERY cue of
-// EVERY part still wraps to at most two lines. Computed per render request
-// (cheap: pure string math) so all clips — old and new — agree.
+// One font size for the whole video: a readable size (relative to the frame,
+// not the blur box) that every cue can be split to fit in two lines.
+// Computed per render request (cheap: pure string math) so all clips — old
+// and new — agree.
 function computeJobSubtitleFontSize(job: VideoJob, settings: StudioSettings): number {
   // Fonts must be sized against the OUTPUT canvas, not the source: renders
   // that upscale (e.g. 478→720 on 9:16) or change aspect ratio would get
   // proportionally tiny/oversized subtitles otherwise.
   const { outW, outH } = resolveOutputSize(settings, job.width, job.height);
-  const boxW = Math.max(160, Math.round(outW * (settings.blurW / 100)));
-  const boxH = Math.max(80, Math.round(outH * (settings.blurH / 100)));
   const texts = job.parts.map((p) => p.translatedText || p.sourceText || "");
   return computeUnifiedSubtitleFontSize({
     texts,
-    boxWidth: boxW,
-    boxHeight: boxH,
     videoWidth: outW,
+    videoHeight: outH,
     autoFontSize: settings.autoFontSize,
     manualFontSize: settings.manualFontSize,
   });

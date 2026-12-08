@@ -32,6 +32,18 @@ const ASPECT_CONTAINER_CLASS: Record<AspectRatioKey, string> = {
   original: "aspect-video w-full max-w-[720px]",
 };
 
+// Frame sizes implied by the container classes above. The subtitle preview
+// uses the same "fraction of the frame's short side" model as the renderer,
+// so what is shown here matches the exported clip (the blur box is no limit).
+const PREVIEW_FRAME_SIZE: Record<AspectRatioKey, [number, number]> = {
+  "9:16": [Math.round((540 * 9) / 16), 540],
+  "3:4": [Math.round((520 * 3) / 4), 520],
+  "16:9": [720, 405],
+  "1:1": [480, 480],
+  "4:5": [Math.round((510 * 4) / 5), 510],
+  original: [720, 405],
+};
+
 export function StudioPreview({
   job,
   logoUrl,
@@ -121,17 +133,13 @@ export function StudioPreview({
     }
   };
 
-  // Dynamic auto-fit or manual font size preview proportional to frame width
-  const charLen = previewSampleText.trim().length;
+  // Auto or manual font size preview matching the renderer's model (relative
+  // to the frame's short side; a small blur box never shrinks the font).
+  const [previewFrameW, previewFrameH] = PREVIEW_FRAME_SIZE[settings.aspectRatio];
+  const previewShort = Math.min(previewFrameW, previewFrameH);
   const previewFontSize = settings.autoFontSize
-    ? charLen > 85
-      ? 11
-      : charLen > 50
-      ? 13
-      : charLen > 24
-      ? 15
-      : 17
-    : Math.max(10, Math.round(settings.manualFontSize * 0.36));
+    ? Math.max(10, Math.round(previewShort * 0.055))
+    : Math.max(10, Math.round((settings.manualFontSize / 1080) * previewFrameW));
 
   if (!job) {
     return (

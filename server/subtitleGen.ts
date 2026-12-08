@@ -156,88 +156,86 @@ export function splitMyanmarSubtitleCues(text: string, maxCueGraphemes = 52): st
 // wider than Latin glyphs, so we estimate on the wide side: a slightly short
 // line beats libass silently wrapping us into an unwanted 3rd line.
 const CLUSTER_EM = 0.72;
-const LINE_HEIGHT = 1.35;
 const TEXT_WIDTH_FRAC = 0.92;
+// Subtitles are sized against the FRAME, not the blur box: the box is only a
+// background mask and may be small (e.g. 15% height) while the text must stay
+// readable. Text is allowed to extend past the box edges.
+const FRAME_WIDTH_FRAC = 0.96;
 
-function maxUnitsForLine(fontSize: number, boxWidth: number): number {
-  return Math.max(8, Math.floor((boxWidth * TEXT_WIDTH_FRAC) / (fontSize * CLUSTER_EM)));
+function lineWidthFor(videoWidth: number): number {
+  return Math.round(videoWidth * FRAME_WIDTH_FRAC);
+}
+
+function maxUnitsForLine(fontSize: number, availableWidth: number): number {
+  return Math.max(8, Math.floor((availableWidth * TEXT_WIDTH_FRAC) / (fontSize * CLUSTER_EM)));
 }
 
 function clampRounded(value: number, lo: number, hi: number): number {
   return Math.max(lo, Math.min(hi, Math.round(value)));
 }
 
-/** Font size bounds for a given output width (everything scales with the video). */
-export function getSubtitleSizeBounds(videoWidth: number): { maxSize: number; minSize: number } {
-  const scale = videoWidth / 1080;
+/** Font size bounds for a given output size (everything scales with the video). */
+export function getSubtitleSizeBounds(
+  videoWidth: number,
+  videoHeight = videoWidth
+): { maxSize: number; minSize: number } {
+  const scale = Math.min(videoWidth, videoHeight) / 1080;
   return {
-    maxSize: clampRounded(50 * scale, 36, 64),
+    maxSize: clampRounded(56 * scale, 42, 72),
     minSize: Math.max(16, Math.round(20 * scale)),
   };
 }
 
 /**
  * Largest font size (within sane bounds) at which `text` still renders in at
- * most two lines inside the blur box. Replaces the old fixed-bucket sizing
- * (48/42/36/32) whose big jumps made neighbouring clips look wildly
- * different, and whose aggressive height shrink made long cues tiny.
+ * most two lines across the frame width. The blur box is deliberately NOT a
+ * constraint: a small box must never shrink the font.
  */
 export function computeFitFontSize(
   text: string,
-  boxWidth: number,
-  boxHeight: number,
-  videoWidth: number
+  videoWidth: number,
+  videoHeight = videoWidth
 ): number {
-  const { maxSize, minSize } = getSubtitleSizeBounds(videoWidth);
+  const { maxSize, minSize } = getSubtitleSizeBounds(videoWidth, videoHeight);
   const clean = text.trim();
   if (!clean) return maxSize;
 
-  // While the font is still "comfortable", prefer sitting inside the blur
-  // box; once it would shrink below 85% of max, two lines matter more than
-  // perfectly fitting the box.
-  const softLimit = Math.round(0.85 * maxSize);
+  const width = lineWidthFor(videoWidth);
   let size = maxSize;
   while (size > minSize) {
-    const lines = wrapMyanmarText(clean, maxUnitsForLine(size, boxWidth));
-    const fitsWidth = lines.length <= 2;
-    const fitsHeight = lines.length * size * LINE_HEIGHT <= boxHeight;
-    if (fitsWidth && (fitsHeight || size <= softLimit)) break;
+    if (wrapMyanmarText(clean, maxUnitsForLine(size, width)).length <= 2) break;
     size = Math.max(minSize, Math.floor(size * 0.92));
   }
   return size;
 }
 
-/** Line count for `text` at `fontSize` inside `boxWidth` (real wrap logic). */
-export function countWrappedLines(text: string, fontSize: number, boxWidth: number): number {
-  return wrapMyanmarText(text.trim(), maxUnitsForLine(fontSize, boxWidth)).length;
+/** Line count for `text` at `fontSize` within `availableWidth` (real wrap logic). */
+export function countWrappedLines(text: string, fontSize: number, availableWidth: number): number {
+  return wrapMyanmarText(text.trim(), maxUnitsForLine(fontSize, availableWidth)).length;
 }
 
 export interface UnifiedSubtitleSizeInput {
   texts: string[];
-  boxWidth: number;
-  boxHeight: number;
   videoWidth: number;
+  videoHeight?: number;
   autoFontSize?: boolean;
   manualFontSize?: number;
 }
 
 /**
- * One font size for the WHOLE video: the largest size at which every cue of
- * every part still fits in two lines. This keeps subtitles identical across
- * clips — the old per-clip calculation made short-cue clips render huge and
- * long-cue clips render tiny within the same video. Manual mode honours the
- * slider exactly (scaled to the output canvas); the two-line safety shrink
- * happens later in createAssSubtitle.
+ * One font size for the WHOLE video: a readable size (relative to the frame's
+ * short side, not the blur box) that every cue can be split to fit in two
+ * lines. This keeps subtitles identical across clips. Long cues are re-split
+ * in createAssSubtitle instead of shrinking every clip. Manual mode honours
+ * the slider exactly (scaled to the output canvas).
  */
 export function computeUnifiedSubtitleFontSize(input: UnifiedSubtitleSizeInput): number {
-  const { maxSize } = getSubtitleSizeBounds(input.videoWidth);
+  const shortSide = Math.min(input.videoWidth, input.videoHeight ?? input.videoWidth);
+  const { maxSize, minSize } = getSubtitleSizeBounds(input.videoWidth, shortSide);
   let worst = Infinity;
   for (const text of input.texts) {
     for (const cue of splitMyanmarSubtitleCues(text, 52)) {
-      worst = Math.min(
-        worst,
-        computeFitFontSize(cue, input.boxWidth, input.boxHeight, input.videoWidth)
-      );
+      worst = Math.min(worst, computeFitFontSize(cue, input.videoWidth, shortSide));
     }
   }
   if (!Number.isFinite(worst)) worst = maxSize;
@@ -248,7 +246,10 @@ export function computeUnifiedSubtitleFontSize(input: UnifiedSubtitleSizeInput):
     // slider would have no effect on the rendered output.
     return clampRounded(input.manualFontSize * scale, 16, 96);
   }
-  return worst;
+  // Readability floor: a readable size relative to the frame wins over the
+  // longest cue; that cue gets split into shorter cues at render time.
+  const readableFloor = Math.round(shortSide * 0.055);
+  return clampRounded(Math.max(worst, readableFloor), minSize, maxSize);
 }
 
 export interface AssSubtitleOptions {
@@ -274,15 +275,16 @@ export interface AssSubtitleOptions {
 }
 
 export function createAssSubtitle(opts: AssSubtitleOptions): void {
-  const boxW = Math.max(160, Math.round(opts.videoWidth * (opts.blurW / 100)));
-  const boxH = Math.max(80, Math.round(opts.videoHeight * (opts.blurH / 100)));
-
   const targetY = opts.subOverBlur ? opts.blurY + opts.blurH / 2 : 84;
   const centerX = Math.round(opts.videoWidth * ((opts.blurX + opts.blurW / 2) / 100));
   const centerY = Math.round(opts.videoHeight * (targetY / 100));
 
+  // Text is laid out across the frame, not inside the blur box, so a small
+  // box never forces tiny subtitles.
+  const wrapW = lineWidthFor(opts.videoWidth);
+
   const scale = opts.videoWidth / 1080;
-  const { minSize } = getSubtitleSizeBounds(opts.videoWidth);
+  const { minSize } = getSubtitleSizeBounds(opts.videoWidth, opts.videoHeight);
 
   // Standard split first; once the font size is decided we may re-split
   // shorter so the chosen size survives (see below).
@@ -294,37 +296,40 @@ export function createAssSubtitle(opts: AssSubtitleOptions): void {
   } else if (opts.autoFontSize === false && typeof opts.manualFontSize === "number") {
     unifiedFontSize = clampRounded(opts.manualFontSize * scale, 16, 96);
   } else {
-    unifiedFontSize = Math.min(
-      ...cues.map((cue) => computeFitFontSize(cue, boxW, boxH, opts.videoWidth))
-    );
+    unifiedFontSize = computeUnifiedSubtitleFontSize({
+      texts: [opts.text],
+      videoWidth: opts.videoWidth,
+      videoHeight: opts.videoHeight,
+      autoFontSize: true,
+    });
   }
 
   // Re-split cues to the CHOSEN font instead of shrinking the font to fit the
   // default 52-grapheme cues: two lines at a larger size hold fewer graphemes,
-  // and shrinking silently undoes a manual size increase on long cues.
-  // (Auto mode already fits 52-grapheme cues in two lines, so it skips this.)
-  const unitsPerLine = maxUnitsForLine(unifiedFontSize, boxW);
-  const needsResplit = cues.some(
-    (cue) => wrapMyanmarText(cue, unitsPerLine).length > 2
-  );
-  if (needsResplit) {
-    const fitCueLen = Math.max(16, Math.min(52, Math.floor(2 * unitsPerLine)));
-    cues = splitMyanmarSubtitleCues(opts.text, fitCueLen);
+  // and shrinking silently undoes a manual/auto size increase on long cues.
+  // Progressively shorter cues (down to 20 graphemes) until every cue fits.
+  let cueLen = 52;
+  while (
+    cueLen > 20 &&
+    cues.some((cue) => wrapMyanmarText(cue, maxUnitsForLine(unifiedFontSize, wrapW)).length > 2)
+  ) {
+    cueLen = Math.max(20, Math.floor(cueLen * 0.85));
+    cues = splitMyanmarSubtitleCues(opts.text, cueLen);
   }
 
-  // Hard guarantee: shrink until every cue wraps to at most two lines, so a
-  // long cue can never spill onto a third line no matter what size was asked
-  // for (WrapStyle 2 below means libass will never auto-wrap either).
+  // Hard guarantee: shrink only if even short cues cannot fit two lines, so a
+  // long cue can never spill onto a third line (WrapStyle 2 below means
+  // libass will never auto-wrap either).
   while (
     unifiedFontSize > minSize &&
-    cues.some((cue) => wrapMyanmarText(cue, maxUnitsForLine(unifiedFontSize, boxW)).length > 2)
+    cues.some((cue) => wrapMyanmarText(cue, maxUnitsForLine(unifiedFontSize, wrapW)).length > 2)
   ) {
     unifiedFontSize = Math.max(minSize, Math.floor(unifiedFontSize * 0.92));
   }
 
   // Wrap at the unified size so line breaks stay crisp and centered
   const wrappedCues = cues.map((cue) =>
-    wrapMyanmarText(cue, maxUnitsForLine(unifiedFontSize, boxW)).join("\\N")
+    wrapMyanmarText(cue, maxUnitsForLine(unifiedFontSize, wrapW)).join("\\N")
   );
 
   // Allocate display time across cues proportional to spoken character weight
