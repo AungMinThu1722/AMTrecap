@@ -62,6 +62,12 @@ fun StudioScreen(project: ProjectEntity, projectDao: ProjectDao, onBack: () -> U
         project.sourceVideoUri?.let(::File)?.takeIf { it.exists() }
     }
     val preferences = remember { context.getSharedPreferences("amtrecap_settings", android.content.Context.MODE_PRIVATE) }
+    var originalAudioVolume by remember { mutableFloatStateOf(preferences.getFloat("render_original_volume", 0.25f).coerceIn(0f, 1f)) }
+    var voiceVolume by remember { mutableFloatStateOf(preferences.getFloat("render_voice_volume", 1.0f).coerceIn(0f, 1f)) }
+    var bgmVolume by remember { mutableFloatStateOf(preferences.getFloat("render_bgm_volume", 0.12f).coerceIn(0f, 1f)) }
+    var bgmFile by remember(project.id) {
+        mutableStateOf(preferences.getString("project_${project.id}_bgm_path", null)?.let(::File)?.takeIf { it.isFile })
+    }
     val configuredEdgeVoice = preferences.getString("edge_voice", "my-MM-ThihaNeural") ?: "my-MM-ThihaNeural"
     val configuredEdgeRate = preferences.getFloat("edge_rate", 1.0f)
     val audioPlayer = remember { ExoPlayer.Builder(context).build() }
@@ -145,6 +151,32 @@ fun StudioScreen(project: ProjectEntity, projectDao: ProjectDao, onBack: () -> U
                 }
             } catch (error: Exception) {
                 message = error.message ?: "Audio-timed SRT export မအောင်မြင်ပါ။"
+            }
+        }
+    }
+
+    val bgmPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        if (uri != null) scope.launch {
+            try {
+                val copied = withContext(Dispatchers.IO) {
+                    val displayName = context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+                        val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        if (cursor.moveToFirst() && index >= 0) cursor.getString(index) else null
+                    } ?: "background-audio.mp3"
+                    val extension = displayName.substringAfterLast('.', "mp3").lowercase(Locale.US)
+                        .replace(Regex("[^a-z0-9]"), "").take(8).ifBlank { "mp3" }
+                    val directory = File(context.filesDir, "projects/${project.id}/audio").apply { mkdirs() }
+                    val destination = File(directory, "background_music.$extension")
+                    context.contentResolver.openInputStream(uri)?.use { input ->
+                        destination.outputStream().use { output -> input.copyTo(output) }
+                    } ?: error("BGM ဖိုင်ကို ဖတ်လို့မရပါ။")
+                    destination
+                }
+                bgmFile = copied
+                preferences.edit().putString("project_${project.id}_bgm_path", copied.absolutePath).apply()
+                message = "BGM ဖိုင်ကို Project ထဲမှာ သိမ်းပြီးပါပြီ။"
+            } catch (error: Exception) {
+                message = error.message ?: "BGM ဖိုင်ကို ထည့်မရပါ။"
             }
         }
     }
@@ -419,6 +451,38 @@ fun StudioScreen(project: ProjectEntity, projectDao: ProjectDao, onBack: () -> U
                     Text(if (isGeneratingAudio) "Generating MP3 $audioProgress / ${translatedParts.size}" else "Generate Burmese MP3 (${translatedParts.size} parts)")
                 }
                 Text("${parts.count { it.hasCurrentAudio(configuredEdgeVoice, configuredEdgeRate) }} / ${parts.size} parts have current audio for the selected text, voice and rate", color = Color(0xFF9299A8), style = MaterialTheme.typography.bodySmall)
+                HorizontalDivider(color = Color(0xFF29303D))
+                Text("AUDIO MIX", color = Color(0xFF70E0C0), style = MaterialTheme.typography.labelLarge)
+                Text("Original video audio: ${(originalAudioVolume * 100).toInt()}%", color = Color.White)
+                Slider(value = originalAudioVolume, onValueChange = {
+                    originalAudioVolume = it
+                    preferences.edit().putFloat("render_original_volume", it).apply()
+                }, valueRange = 0f..1f)
+                Text("Burmese voice: ${(voiceVolume * 100).toInt()}%", color = Color.White)
+                Slider(value = voiceVolume, onValueChange = {
+                    voiceVolume = it
+                    preferences.edit().putFloat("render_voice_volume", it).apply()
+                }, valueRange = 0f..1f)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedButton(onClick = { bgmPicker.launch(arrayOf("audio/*")) }, modifier = Modifier.weight(1f)) {
+                        Text(if (bgmFile?.isFile == true) "Change BGM" else "Add BGM")
+                    }
+                    if (bgmFile?.isFile == true) {
+                        TextButton(onClick = {
+                            bgmFile = null
+                            preferences.edit().remove("project_${project.id}_bgm_path").apply()
+                            message = "BGM ကို Project မှ ဖယ်ရှားပြီးပါပြီ။"
+                        }) { Text("Remove") }
+                    }
+                }
+                bgmFile?.let { Text("BGM: ${it.name}", color = Color(0xFF9299A8), style = MaterialTheme.typography.bodySmall) }
+                Text("BGM volume: ${(bgmVolume * 100).toInt()}%", color = Color.White)
+                Slider(value = bgmVolume, onValueChange = {
+                    bgmVolume = it
+                    preferences.edit().putFloat("render_bgm_volume", it).apply()
+                }, valueRange = 0f..1f, enabled = bgmFile?.isFile == true)
+                Text("BGM ဖိုင်တိုပါက ဖိုင်အဆုံးမှာ ရပ်သွားမည်။ Video ထက်ရှည်ပါက Video အဆုံးမှာ ဖြတ်မည်။", color = Color(0xFF9299A8), style = MaterialTheme.typography.bodySmall)
+
                 Button(
                     onClick = {
                         val source = videoFile
@@ -433,7 +497,10 @@ fun StudioScreen(project: ProjectEntity, projectDao: ProjectDao, onBack: () -> U
                             try {
                                 val safeName = project.name.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "AMTrecap" }
                                 val destination = File(context.filesDir, "projects/${project.id}/rendered/${safeName}_dubbed.mp4")
-                                VideoRenderEngine.renderDubbedVideo(context, source, currentAudio, destination, configuredEdgeVoice, configuredEdgeRate)
+                                VideoRenderEngine.renderDubbedVideo(
+                                    context, source, currentAudio, destination, configuredEdgeVoice, configuredEdgeRate,
+                                    originalAudioVolume, voiceVolume, bgmFile, bgmVolume
+                                )
                                 renderedVideoFile = destination
                                 message = "မြန်မာအသံနဲ့ စာတန်းထိုးပါဝင်တဲ့ Dubbed MP4 render ပြီးပါပြီ။ အပြင်သို့သိမ်းရန် နေရာရွေးပါ။"
                                 renderedVideoExporter.launch("${safeName}_dubbed.mp4")
