@@ -1,14 +1,22 @@
 package com.amt.recap.media
 
 import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.PorterDuff
+import android.graphics.RectF
+import android.graphics.Typeface
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.effect.CanvasOverlay
+import androidx.media3.effect.OverlayEffect
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.EditedMediaItem
 import androidx.media3.transformer.EditedMediaItemSequence
+import androidx.media3.transformer.Effects
 import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.Transformer
@@ -20,8 +28,8 @@ import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.suspendCancellableCoroutine
 
 /**
- * First-stage local render: keep the source video track, remove its original audio,
- * and mix each current Burmese MP3 at its cue's timeline start.
+ * Local dubbed render: preserve the source video, replace its original audio with
+ * current Burmese MP3 cues, and burn matching Burmese captions into the video.
  */
 @OptIn(UnstableApi::class)
 object VideoRenderEngine {
@@ -53,9 +61,17 @@ object VideoRenderEngine {
         }
         require(videoDurationMs > 0L) { "Source video duration is invalid." }
 
+        val subtitleOverlay = BurmeseSubtitleOverlay(audioParts, videoDurationMs * 1_000L)
+        val videoEffects = Effects(
+            emptyList(),
+            listOf(OverlayEffect(listOf(subtitleOverlay)))
+        )
         val videoItem = EditedMediaItem.Builder(
             MediaItem.fromUri(Uri.fromFile(sourceVideo))
-        ).setRemoveAudio(true).build()
+        )
+            .setRemoveAudio(true)
+            .setEffects(videoEffects)
+            .build()
         val videoSequence = EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_VIDEO))
             .addItem(videoItem)
             .build()
@@ -118,6 +134,90 @@ object VideoRenderEngine {
         check(outputFile.isFile && outputFile.length() > 0L) {
             "Video export completed without producing a valid MP4 file."
         }
+    }
+}
+
+/** Timestamp-aware transparent overlay; only the active audio cue is painted per frame. */
+@OptIn(UnstableApi::class)
+private class BurmeseSubtitleOverlay(
+    parts: List<DialoguePartEntity>,
+    private val videoDurationUs: Long
+) : CanvasOverlay(true) {
+    private data class Cue(val startUs: Long, val endUs: Long, val text: String)
+
+    private val cues = parts.mapNotNull { part ->
+        val startUs = (part.startSeconds * 1_000_000.0).toLong().coerceAtLeast(0L)
+        val durationUs = (part.audioDurationMs ?: 0L).coerceAtLeast(0L) * 1_000L
+        val endUs = (startUs + durationUs).coerceAtMost(videoDurationUs)
+        part.translatedText.trim().takeIf { it.isNotEmpty() && endUs > startUs }
+            ?.let { Cue(startUs, endUs, it) }
+    }.sortedBy { it.startUs }
+
+    private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = android.graphics.Color.WHITE
+        textAlign = Paint.Align.CENTER
+        typeface = Typeface.create("sans-serif", Typeface.BOLD)
+        setShadowLayer(2.5f, 0f, 2f, android.graphics.Color.BLACK)
+    }
+    private val backgroundPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = android.graphics.Color.argb(190, 0, 0, 0)
+        style = Paint.Style.FILL
+    }
+
+    override fun onDraw(canvas: Canvas, presentationTimeUs: Long) {
+        canvas.drawColor(android.graphics.Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
+        val cue = cues.firstOrNull {
+            presentationTimeUs >= it.startUs && presentationTimeUs < it.endUs
+        } ?: return
+
+        val width = canvas.width.toFloat()
+        val height = canvas.height.toFloat()
+        if (width <= 0f || height <= 0f) return
+
+        textPaint.textSize = (height * 0.043f).coerceIn(28f, 58f)
+        val maxTextWidth = width * 0.86f
+        val lines = wrapText(cue.text, textPaint, maxTextWidth)
+        if (lines.isEmpty()) return
+
+        val lineHeight = textPaint.textSize * 1.28f
+        val horizontalPadding = textPaint.textSize * 0.55f
+        val verticalPadding = textPaint.textSize * 0.30f
+        val blockHeight = lines.size * lineHeight
+        val centerY = height * 0.84f
+        val top = centerY - blockHeight / 2f - verticalPadding
+        val bottom = centerY + blockHeight / 2f + verticalPadding
+        val maxLineWidth = lines.maxOf { textPaint.measureText(it) }
+        val left = (width - maxLineWidth) / 2f - horizontalPadding
+        val right = (width + maxLineWidth) / 2f + horizontalPadding
+
+        canvas.drawRoundRect(
+            RectF(left, top, right, bottom),
+            textPaint.textSize * 0.22f,
+            textPaint.textSize * 0.22f,
+            backgroundPaint
+        )
+        lines.forEachIndexed { index, line ->
+            val baseline = centerY - blockHeight / 2f + (index + 0.82f) * lineHeight
+            canvas.drawText(line, width / 2f, baseline, textPaint)
+        }
+    }
+
+    private fun wrapText(text: String, paint: Paint, maxWidth: Float): List<String> {
+        val words = text.split(Regex("\\s+")).filter { it.isNotBlank() }
+        if (words.isEmpty()) return emptyList()
+        val lines = mutableListOf<String>()
+        var line = ""
+        for (word in words) {
+            val candidate = if (line.isEmpty()) word else "$line $word"
+            if (line.isNotEmpty() && paint.measureText(candidate) > maxWidth) {
+                lines += line
+                line = word
+            } else {
+                line = candidate
+            }
+        }
+        if (line.isNotEmpty()) lines += line
+        return lines.take(3)
     }
 }
 
