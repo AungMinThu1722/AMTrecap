@@ -20,7 +20,7 @@ Native Android implementation. The original React/Node app remains unchanged at 
 - Audio-duration-based Burmese SRT export with overlap warnings
 - Burmese voice and speech-rate preferences persisted locally
 - API keys encrypted with Android Keystore
-- Media3 Transformer-based first-stage dubbed MP4 export: preserves the source video track, removes source audio, and places current Burmese MP3 cues at their timeline start positions
+- Media3 Transformer dubbed MP4 export: preserves the source video, replaces source audio with current Burmese MP3 cues at their cue start positions, and burns timestamp-matched Burmese subtitles into the video using a frame-time-aware overlay
 - Rendered MP4 is stored in the project workspace and can be exported through Android's document picker
 
 ## Edge TTS gateway configuration
@@ -46,10 +46,9 @@ This is an HTTP adapter for an Edge TTS-compatible gateway, not a claim that the
 
 - Direct Edge TTS protocol support / gateway deployment and live synthesis validation
 - Device validation of batch retry/resume and audio duration synchronization
-- Subtitle burn-in during final rendering
 - Original-audio mixing controls, BGM and logo overlays
 - Multi-clip merge and final timeline composition
 
-Current dubbed MP4 rendering is an initial voice-replacement pass only: the original video's audio is removed, and Burmese MP3 cues are placed at their stored cue start times. It does not yet burn subtitles, mix the original audio, add BGM, or apply a logo overlay. Media3 export must be validated on physical Android devices with varied codecs and video resolutions before production use.
+Current dubbed MP4 rendering replaces the original audio with valid Burmese MP3 cues and burns their translated text into the video for each cue's MP3 duration. It does not yet mix the original audio, add BGM, or apply a logo overlay. Media3 export must be validated on physical Android devices with varied codecs and video resolutions before production use.
 
 Dialogue split detection is implemented natively and runs locally. It should be device-tested against varied codecs, background music, noisy audio and different languages before claiming parity with the original FFmpeg detector.
