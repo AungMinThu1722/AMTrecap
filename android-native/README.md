@@ -46,9 +46,9 @@ This is an HTTP adapter for an Edge TTS-compatible gateway, not a claim that the
 
 - Direct Edge TTS protocol support / gateway deployment and live synthesis validation
 - Device validation of batch retry/resume and audio duration synchronization
-- BGM looping / fade controls and logo placement / size controls
-- Multi-clip merge and final timeline composition
+- Multi-clip merge is implemented in Studio with selectable clip order; device validation is pending
+- Final timeline composition with per-clip trimming, transitions and audio ducking
 
-Current dubbed MP4 rendering mixes source audio (default 25%), Burmese MP3 cues (default 100%), and optional BGM (default 12%) with independent volume sliders. BGM is clipped when longer than the video and stops when a shorter file ends. An optional image logo is placed near the upper-right corner at a default 18% scale. Burmese subtitles are burned in for each cue's MP3 duration. Media3 export must be validated on physical Android devices with varied codecs and video resolutions before production use.
+Current dubbed MP4 rendering mixes source audio (default 25%), Burmese MP3 cues (default 100%), and optional BGM (default 12%) with independent volume sliders. BGM can be looped to the video end and optionally uses two-second fade-in/fade-out. An optional image logo can be placed in any corner with an adjustable 8–35% scale (default upper-right at 18%). BGM can optionally loop to the video end and use two-second fade-in/fade-out. Burmese subtitles are burned in for each cue's MP3 duration. Media3 export must be validated on physical Android devices with varied codecs and video resolutions before production use.
 
 Dialogue split detection is implemented natively and runs locally. It should be device-tested against varied codecs, background music, noisy audio and different languages before claiming parity with the original FFmpeg detector.
