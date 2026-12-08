@@ -53,6 +53,7 @@ fun StudioScreen(project: ProjectEntity, projectDao: ProjectDao, onBack: () -> U
     var isGeneratingAudio by remember { mutableStateOf(false) }
     var isRendering by remember { mutableStateOf(false) }
     var renderedVideoFile by remember { mutableStateOf<File?>(null) }
+    var mergeFiles by remember(project.id) { mutableStateOf<List<File>>(emptyList()) }
     var audioProgress by remember { mutableIntStateOf(0) }
     var message by remember { mutableStateOf<String?>(null) }
     var minSilence by remember { mutableFloatStateOf(0.5f) }
@@ -65,6 +66,10 @@ fun StudioScreen(project: ProjectEntity, projectDao: ProjectDao, onBack: () -> U
     var originalAudioVolume by remember { mutableFloatStateOf(preferences.getFloat("render_original_volume", 0.25f).coerceIn(0f, 1f)) }
     var voiceVolume by remember { mutableFloatStateOf(preferences.getFloat("render_voice_volume", 1.0f).coerceIn(0f, 1f)) }
     var bgmVolume by remember { mutableFloatStateOf(preferences.getFloat("render_bgm_volume", 0.12f).coerceIn(0f, 1f)) }
+    var bgmLoop by remember { mutableStateOf(preferences.getBoolean("render_bgm_loop", false)) }
+    var bgmFade by remember { mutableStateOf(preferences.getBoolean("render_bgm_fade", true)) }
+    var logoScale by remember { mutableFloatStateOf(preferences.getFloat("render_logo_scale", 0.18f).coerceIn(0.08f, 0.35f)) }
+    var logoPosition by remember { mutableStateOf(preferences.getString("render_logo_position", "Top right") ?: "Top right") }
     var bgmFile by remember(project.id) {
         mutableStateOf(preferences.getString("project_${project.id}_bgm_path", null)?.let(::File)?.takeIf { it.isFile })
     }
@@ -154,6 +159,33 @@ fun StudioScreen(project: ProjectEntity, projectDao: ProjectDao, onBack: () -> U
                 }
             } catch (error: Exception) {
                 message = error.message ?: "Audio-timed SRT export မအောင်မြင်ပါ။"
+            }
+        }
+    }
+
+    val mergePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris: List<Uri> ->
+        if (uris.isNotEmpty()) scope.launch {
+            try {
+                val copied = withContext(Dispatchers.IO) {
+                    val directory = File(context.filesDir, "projects/${project.id}/merge-input").apply { mkdirs() }
+                    uris.mapIndexed { index, uri ->
+                        val displayName = context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+                            val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                            if (cursor.moveToFirst() && nameIndex >= 0) cursor.getString(nameIndex) else null
+                        } ?: "clip_${index + 1}.mp4"
+                        val extension = displayName.substringAfterLast('.', "mp4").lowercase(Locale.US)
+                            .replace(Regex("[^a-z0-9]"), "").take(8).ifBlank { "mp4" }
+                        val destination = File(directory, "clip_${(index + 1).toString().padStart(2, '0')}.$extension")
+                        context.contentResolver.openInputStream(uri)?.use { input ->
+                            destination.outputStream().use { output -> input.copyTo(output) }
+                        } ?: error("Clip ${index + 1} ကို ဖတ်လို့မရပါ။")
+                        destination
+                    }
+                }
+                mergeFiles = copied
+                message = "Merge လုပ်ရန် Video ${copied.size} ခုကို အစီအစဉ်အတိုင်း ထည့်ထားပါပြီ။"
+            } catch (error: Exception) {
+                message = error.message ?: "Merge clips import မအောင်မြင်ပါ။"
             }
         }
     }
@@ -517,7 +549,40 @@ fun StudioScreen(project: ProjectEntity, projectDao: ProjectDao, onBack: () -> U
                         }) { Text("Remove") }
                     }
                 }
-                logoFile?.let { Text("Logo: ${it.name} · ဗီဒီယို၏ အပေါ်ညာဘက်တွင် အရွယ်အစား 18% ဖြင့်ပြမည်။", color = Color(0xFF9299A8), style = MaterialTheme.typography.bodySmall) }
+                logoFile?.let { Text("Logo: ${it.name}", color = Color(0xFF9299A8), style = MaterialTheme.typography.bodySmall) }
+                Text("Logo size: ${(logoScale * 100).toInt()}%", color = Color.White)
+                Slider(value = logoScale, onValueChange = {
+                    logoScale = it
+                    preferences.edit().putFloat("render_logo_scale", it).apply()
+                }, valueRange = 0.08f..0.35f, enabled = logoFile?.isFile == true)
+                Text("Logo position", color = Color.White)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    listOf("Top left", "Top right", "Bottom left", "Bottom right").forEach { position ->
+                        FilterChip(
+                            selected = logoPosition == position,
+                            onClick = {
+                                logoPosition = position
+                                preferences.edit().putString("render_logo_position", position).apply()
+                            },
+                            label = { Text(position, style = MaterialTheme.typography.labelSmall) },
+                            enabled = logoFile?.isFile == true
+                        )
+                    }
+                }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = bgmLoop, onCheckedChange = {
+                        bgmLoop = it
+                        preferences.edit().putBoolean("render_bgm_loop", it).apply()
+                    }, enabled = bgmFile?.isFile == true)
+                    Text("Loop BGM until video ends", color = Color.White)
+                }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = bgmFade, onCheckedChange = {
+                        bgmFade = it
+                        preferences.edit().putBoolean("render_bgm_fade", it).apply()
+                    }, enabled = bgmFile?.isFile == true)
+                    Text("BGM fade in / out (2 seconds)", color = Color.White)
+                }
                 Text("BGM volume: ${(bgmVolume * 100).toInt()}%", color = Color.White)
                 Slider(value = bgmVolume, onValueChange = {
                     bgmVolume = it
@@ -541,7 +606,8 @@ fun StudioScreen(project: ProjectEntity, projectDao: ProjectDao, onBack: () -> U
                                 val destination = File(context.filesDir, "projects/${project.id}/rendered/${safeName}_dubbed.mp4")
                                 VideoRenderEngine.renderDubbedVideo(
                                     context, source, currentAudio, destination, configuredEdgeVoice, configuredEdgeRate,
-                                    originalAudioVolume, voiceVolume, bgmFile, bgmVolume, logoFile
+                                    originalAudioVolume, voiceVolume, bgmFile, bgmVolume, logoFile,
+                                    bgmLoop, bgmFade, logoScale, logoPosition
                                 )
                                 renderedVideoFile = destination
                                 message = "မြန်မာအသံနဲ့ စာတန်းထိုးပါဝင်တဲ့ Dubbed MP4 render ပြီးပါပြီ။ အပြင်သို့သိမ်းရန် နေရာရွေးပါ။"
@@ -565,6 +631,58 @@ fun StudioScreen(project: ProjectEntity, projectDao: ProjectDao, onBack: () -> U
                     style = MaterialTheme.typography.bodySmall
                 )
             }
+            HorizontalDivider(color = Color(0xFF29303D))
+            Text("MULTI-CLIP MERGE", color = Color(0xFF70E0C0), style = MaterialTheme.typography.labelLarge)
+            OutlinedButton(
+                onClick = { mergePicker.launch(arrayOf("video/*")) },
+                enabled = !isRendering,
+                modifier = Modifier.fillMaxWidth()
+            ) { Text(if (mergeFiles.isEmpty()) "Select video clips" else "Replace selected clips") }
+            if (mergeFiles.isNotEmpty()) {
+                Text("Clip order — use arrows to arrange the final sequence", color = Color(0xFF9299A8), style = MaterialTheme.typography.bodySmall)
+                mergeFiles.forEachIndexed { index, file ->
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text("${index + 1}. ${file.name}", color = Color.White, modifier = Modifier.weight(1f), maxLines = 1)
+                        TextButton(onClick = {
+                            if (index > 0) mergeFiles = mergeFiles.toMutableList().also {
+                                val item = it.removeAt(index); it.add(index - 1, item)
+                            }
+                        }, enabled = index > 0 && !isRendering) { Text("↑") }
+                        TextButton(onClick = {
+                            if (index < mergeFiles.lastIndex) mergeFiles = mergeFiles.toMutableList().also {
+                                val item = it.removeAt(index); it.add(index + 1, item)
+                            }
+                        }, enabled = index < mergeFiles.lastIndex && !isRendering) { Text("↓") }
+                    }
+                }
+                Button(
+                    onClick = {
+                        if (mergeFiles.size < 2) {
+                            message = "Merge လုပ်ရန် Video အနည်းဆုံး ၂ ခု ရွေးပါ။"
+                        } else if (!isRendering) scope.launch {
+                            isRendering = true
+                            message = "Video clips များကို အစီအစဉ်အတိုင်း ပေါင်းစပ်နေပါတယ်။"
+                            try {
+                                val safeName = project.name.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "AMTrecap" }
+                                val destination = File(context.filesDir, "projects/${project.id}/rendered/${safeName}_merged.mp4")
+                                VideoRenderEngine.mergeVideos(context, mergeFiles, destination)
+                                renderedVideoFile = destination
+                                message = "Video clips ပေါင်းစပ်ပြီးပါပြီ။ အပြင်သို့သိမ်းရန် နေရာရွေးပါ။"
+                                renderedVideoExporter.launch("${safeName}_merged.mp4")
+                            } catch (error: Exception) {
+                                message = error.message ?: "Clip merge မအောင်မြင်ပါ။"
+                            } finally { isRendering = false }
+                        }
+                    },
+                    enabled = mergeFiles.size >= 2 && !isRendering,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    if (isRendering) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                    else Text("Merge ${mergeFiles.size} clips")
+                }
+                TextButton(onClick = { mergeFiles = emptyList() }, enabled = !isRendering) { Text("Clear clip list") }
+            }
+
             if (parts.isNotEmpty()) {
                 Text("DIALOGUE EDITOR", color = Color(0xFF70E0C0), style = MaterialTheme.typography.labelLarge)
                 Text("Source text, Burmese dubbing and cue timing can be edited independently. Save each part to keep changes locally.", color = Color(0xFF9299A8), style = MaterialTheme.typography.bodySmall)
