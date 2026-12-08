@@ -435,7 +435,7 @@ fun StudioScreen(project: ProjectEntity, projectDao: ProjectDao, onBack: () -> U
                                 val destination = File(context.filesDir, "projects/${project.id}/rendered/${safeName}_dubbed.mp4")
                                 VideoRenderEngine.renderDubbedVideo(context, source, currentAudio, destination, configuredEdgeVoice, configuredEdgeRate)
                                 renderedVideoFile = destination
-                                message = "Dubbed MP4 render ပြီးပါပြီ။ အပြင်သို့သိမ်းရန် နေရာရွေးပါ။"
+                                message = "မြန်မာအသံနဲ့ စာတန်းထိုးပါဝင်တဲ့ Dubbed MP4 render ပြီးပါပြီ။ အပြင်သို့သိမ်းရန် နေရာရွေးပါ။"
                                 renderedVideoExporter.launch("${safeName}_dubbed.mp4")
                             } catch (error: Exception) {
                                 message = error.message ?: "Video rendering မအောင်မြင်ပါ။"
@@ -451,7 +451,7 @@ fun StudioScreen(project: ProjectEntity, projectDao: ProjectDao, onBack: () -> U
                     else Text("Render dubbed MP4")
                 }
                 Text(
-                    "Current v1 render keeps the source video, replaces its original audio with the generated Burmese MP3 cues, and exports MP4. Subtitle burn-in, BGM and logo overlays are not included yet.",
+                    "Render သည် လက်ရှိကိုက်ညီသော Burmese MP3 များကို cue အချိန်အတိုင်းထည့်ပြီး အသံတစ်ခုချင်း၏ ကြာချိန်အတိုင်း မြန်မာစာတန်းကို video ပေါ်တွင် burn-in လုပ်ပေးသည်။ Original audio mix, BGM နှင့် logo overlay မပါသေးပါ။",
                     color = Color(0xFFE3B66D),
                     style = MaterialTheme.typography.bodySmall
                 )
