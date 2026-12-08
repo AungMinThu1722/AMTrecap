@@ -231,7 +231,8 @@ object VideoRenderEngine {
                         .build()
                 )
             }
-            val effectiveBgmDurationUs = minOf(bgmDurationMs, videoDurationMs) * 1_000L
+            // When looping, schedule fade-out at the end of the full video, not at the end of the first BGM pass.
+            val effectiveBgmDurationUs = (if (bgmLoop) videoDurationMs else minOf(bgmDurationMs, videoDurationMs)) * 1_000L
             val bgmItem = EditedMediaItem.Builder(bgmItemBuilder.build())
                 .setEffects(audioGainEffects(bgmVolume, effectiveBgmDurationUs, bgmFade))
                 .build()
