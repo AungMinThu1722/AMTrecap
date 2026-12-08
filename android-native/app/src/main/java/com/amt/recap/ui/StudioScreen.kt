@@ -41,6 +41,13 @@ import java.io.File
 import java.security.MessageDigest
 import java.util.Locale
 
+private data class MergeClipSelection(
+    val file: File,
+    val durationMs: Long,
+    val startSeconds: String,
+    val endSeconds: String
+)
+
 @OptIn(ExperimentalMaterial3Api::class, UnstableApi::class)
 @Composable
 fun StudioScreen(project: ProjectEntity, projectDao: ProjectDao, onBack: () -> Unit) {
@@ -53,7 +60,7 @@ fun StudioScreen(project: ProjectEntity, projectDao: ProjectDao, onBack: () -> U
     var isGeneratingAudio by remember { mutableStateOf(false) }
     var isRendering by remember { mutableStateOf(false) }
     var renderedVideoFile by remember { mutableStateOf<File?>(null) }
-    var mergeFiles by remember(project.id) { mutableStateOf<List<File>>(emptyList()) }
+    var mergeFiles by remember(project.id) { mutableStateOf<List<MergeClipSelection>>(emptyList()) }
     var audioProgress by remember { mutableIntStateOf(0) }
     var message by remember { mutableStateOf<String?>(null) }
     var minSilence by remember { mutableFloatStateOf(0.5f) }
@@ -179,7 +186,20 @@ fun StudioScreen(project: ProjectEntity, projectDao: ProjectDao, onBack: () -> U
                         context.contentResolver.openInputStream(uri)?.use { input ->
                             destination.outputStream().use { output -> input.copyTo(output) }
                         } ?: error("Clip ${index + 1} ကို ဖတ်လို့မရပါ။")
-                        destination
+                        val retriever = MediaMetadataRetriever()
+                        val durationMs = try {
+                            retriever.setDataSource(destination.absolutePath)
+                            retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+                        } finally {
+                            retriever.release()
+                        }
+                        require(durationMs > 0L) { "Clip ${index + 1} ရဲ့ ကြာချိန်ကို ဖတ်မရပါ။" }
+                        MergeClipSelection(
+                            file = destination,
+                            durationMs = durationMs,
+                            startSeconds = "0",
+                            endSeconds = String.format(Locale.US, "%.2f", durationMs / 1000.0)
+                        )
                     }
                 }
                 mergeFiles = copied
@@ -640,19 +660,50 @@ fun StudioScreen(project: ProjectEntity, projectDao: ProjectDao, onBack: () -> U
             ) { Text(if (mergeFiles.isEmpty()) "Select video clips" else "Replace selected clips") }
             if (mergeFiles.isNotEmpty()) {
                 Text("Clip order — use arrows to arrange the final sequence", color = Color(0xFF9299A8), style = MaterialTheme.typography.bodySmall)
-                mergeFiles.forEachIndexed { index, file ->
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text("${index + 1}. ${file.name}", color = Color.White, modifier = Modifier.weight(1f), maxLines = 1)
-                        TextButton(onClick = {
-                            if (index > 0) mergeFiles = mergeFiles.toMutableList().also {
-                                val item = it.removeAt(index); it.add(index - 1, item)
-                            }
-                        }, enabled = index > 0 && !isRendering) { Text("↑") }
-                        TextButton(onClick = {
-                            if (index < mergeFiles.lastIndex) mergeFiles = mergeFiles.toMutableList().also {
-                                val item = it.removeAt(index); it.add(index + 1, item)
-                            }
-                        }, enabled = index < mergeFiles.lastIndex && !isRendering) { Text("↓") }
+                mergeFiles.forEachIndexed { index, clip ->
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text("${index + 1}. ${clip.file.name}", color = Color.White, modifier = Modifier.weight(1f), maxLines = 1)
+                            TextButton(onClick = {
+                                if (index > 0) mergeFiles = mergeFiles.toMutableList().also {
+                                    val item = it.removeAt(index); it.add(index - 1, item)
+                                }
+                            }, enabled = index > 0 && !isRendering) { Text("↑") }
+                            TextButton(onClick = {
+                                if (index < mergeFiles.lastIndex) mergeFiles = mergeFiles.toMutableList().also {
+                                    val item = it.removeAt(index); it.add(index + 1, item)
+                                }
+                            }, enabled = index < mergeFiles.lastIndex && !isRendering) { Text("↓") }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(
+                                value = clip.startSeconds,
+                                onValueChange = { value ->
+                                    val clean = value.filter { it.isDigit() || it == '.' }
+                                    mergeFiles = mergeFiles.toMutableList().also { it[index] = clip.copy(startSeconds = clean) }
+                                },
+                                label = { Text("Start (sec)") },
+                                singleLine = true,
+                                enabled = !isRendering,
+                                modifier = Modifier.weight(1f)
+                            )
+                            OutlinedTextField(
+                                value = clip.endSeconds,
+                                onValueChange = { value ->
+                                    val clean = value.filter { it.isDigit() || it == '.' }
+                                    mergeFiles = mergeFiles.toMutableList().also { it[index] = clip.copy(endSeconds = clean) }
+                                },
+                                label = { Text("End (sec)") },
+                                singleLine = true,
+                                enabled = !isRendering,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        Text(
+                            "Duration ${formatAudioDuration(clip.durationMs)} · Trim range in seconds",
+                            color = Color(0xFF9299A8),
+                            style = MaterialTheme.typography.bodySmall
+                        )
                     }
                 }
                 Button(
@@ -665,7 +716,24 @@ fun StudioScreen(project: ProjectEntity, projectDao: ProjectDao, onBack: () -> U
                             try {
                                 val safeName = project.name.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "AMTrecap" }
                                 val destination = File(context.filesDir, "projects/${project.id}/rendered/${safeName}_merged.mp4")
-                                VideoRenderEngine.mergeVideos(context, mergeFiles, destination)
+                                val segments = mergeFiles.mapIndexed { index, clip ->
+                                    val start = clip.startSeconds.toDoubleOrNull()
+                                        ?: error("Clip ${index + 1}: Start time ကို မှန်ကန်စွာ ထည့်ပါ။")
+                                    val end = clip.endSeconds.toDoubleOrNull()
+                                        ?: error("Clip ${index + 1}: End time ကို မှန်ကန်စွာ ထည့်ပါ။")
+                                    require(start >= 0.0 && end > start) {
+                                        "Clip ${index + 1}: End time သည် Start time ထက် ကြီးရပါမယ်။"
+                                    }
+                                    require(end * 1000.0 <= clip.durationMs + 500.0) {
+                                        "Clip ${index + 1}: End time သည် Video ကြာချိန်ထက် မကျော်ရပါ။"
+                                    }
+                                    VideoRenderEngine.MergeClip(
+                                        file = clip.file,
+                                        startMs = (start * 1000.0).toLong(),
+                                        endMs = (end * 1000.0).toLong()
+                                    )
+                                }
+                                VideoRenderEngine.mergeVideos(context, segments, destination)
                                 renderedVideoFile = destination
                                 message = "Video clips ပေါင်းစပ်ပြီးပါပြီ။ အပြင်သို့သိမ်းရန် နေရာရွေးပါ။"
                                 renderedVideoExporter.launch("${safeName}_merged.mp4")
