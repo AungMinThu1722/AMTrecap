@@ -52,3 +52,5 @@ This is an HTTP adapter for an Edge TTS-compatible gateway, not a claim that the
 Current dubbed MP4 rendering mixes source audio (default 25%), Burmese MP3 cues (default 100%), and optional BGM (default 12%) with independent volume sliders. BGM can be looped to the video end and optionally uses two-second fade-in/fade-out. An optional image logo can be placed in any corner with an adjustable 8–35% scale (default upper-right at 18%). Burmese subtitles are burned in for each cue's MP3 duration. Media3 export must be validated on physical Android devices with varied codecs and video resolutions before production use.
 
 Dialogue split detection is implemented natively and runs locally. It should be device-tested against varied codecs, background music, noisy audio and different languages before claiming parity with the original FFmpeg detector.
+
+- Multi-clip merge supports per-clip start/end trimming in seconds, duration validation, and reordering before export.
