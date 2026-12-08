@@ -1,6 +1,7 @@
 package com.amt.recap.media
 
 import android.content.Context
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.PorterDuff
@@ -16,6 +17,9 @@ import androidx.media3.common.audio.GainProcessor
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.CanvasOverlay
 import androidx.media3.effect.OverlayEffect
+import androidx.media3.effect.BitmapOverlay
+import androidx.media3.effect.StaticOverlaySettings
+import androidx.media3.effect.TextureOverlay
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.EditedMediaItem
 import androidx.media3.transformer.EditedMediaItemSequence
@@ -47,7 +51,8 @@ object VideoRenderEngine {
         originalAudioVolume: Float = 0.25f,
         voiceVolume: Float = 1.0f,
         bgmFile: File? = null,
-        bgmVolume: Float = 0.12f
+        bgmVolume: Float = 0.12f,
+        logoFile: File? = null
     ) {
         require(sourceVideo.isFile) { "Source video file is missing." }
         val audioParts = parts.filter { part ->
@@ -70,9 +75,25 @@ object VideoRenderEngine {
         require(videoDurationMs > 0L) { "Source video duration is invalid." }
 
         val subtitleOverlay = BurmeseSubtitleOverlay(audioParts, videoDurationMs * 1_000L)
+        val videoOverlays = mutableListOf<TextureOverlay>(subtitleOverlay)
+        if (logoFile != null && logoFile.isFile) {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(logoFile.absolutePath, bounds)
+            var sampleSize = 1
+            while (maxOf(bounds.outWidth, bounds.outHeight) / sampleSize > 512) sampleSize *= 2
+            val logoBitmap = BitmapFactory.decodeFile(
+                logoFile.absolutePath,
+                BitmapFactory.Options().apply { inSampleSize = sampleSize }
+            ) ?: error("Could not decode the selected logo image.")
+            val logoSettings = StaticOverlaySettings.Builder()
+                .setScale(0.18f, 0.18f)
+                .setBackgroundFrameAnchor(0.84f, 0.84f)
+                .build()
+            videoOverlays += BitmapOverlay.createStaticBitmapOverlay(logoBitmap, logoSettings)
+        }
         val videoEffects = Effects(
             emptyList(),
-            listOf(OverlayEffect(listOf(subtitleOverlay)))
+            listOf(OverlayEffect(videoOverlays))
         )
         val videoItem = EditedMediaItem.Builder(
             MediaItem.fromUri(Uri.fromFile(sourceVideo))
