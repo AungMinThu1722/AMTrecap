@@ -20,7 +20,7 @@ Native Android implementation. The original React/Node app remains unchanged at 
 - Audio-duration-based Burmese SRT export with overlap warnings
 - Burmese voice and speech-rate preferences persisted locally
 - API keys encrypted with Android Keystore
-- Media3 Transformer dubbed MP4 export: preserves the source video, replaces source audio with current Burmese MP3 cues at their cue start positions, and burns timestamp-matched Burmese subtitles into the video using a frame-time-aware overlay
+- Media3 Transformer dubbed MP4 export: preserves source video, mixes source audio and current Burmese MP3 cues, supports independent volume controls, optional project BGM and a project logo overlay, and burns timestamp-matched Burmese subtitles into the video
 - Rendered MP4 is stored in the project workspace and can be exported through Android's document picker
 
 ## Edge TTS gateway configuration
@@ -46,9 +46,9 @@ This is an HTTP adapter for an Edge TTS-compatible gateway, not a claim that the
 
 - Direct Edge TTS protocol support / gateway deployment and live synthesis validation
 - Device validation of batch retry/resume and audio duration synchronization
-- Original-audio mixing controls, BGM and logo overlays
+- BGM looping / fade controls and logo placement / size controls
 - Multi-clip merge and final timeline composition
 
-Current dubbed MP4 rendering replaces the original audio with valid Burmese MP3 cues and burns their translated text into the video for each cue's MP3 duration. It does not yet mix the original audio, add BGM, or apply a logo overlay. Media3 export must be validated on physical Android devices with varied codecs and video resolutions before production use.
+Current dubbed MP4 rendering mixes source audio (default 25%), Burmese MP3 cues (default 100%), and optional BGM (default 12%) with independent volume sliders. BGM is clipped when longer than the video and stops when a shorter file ends. An optional image logo is placed near the upper-right corner at a default 18% scale. Burmese subtitles are burned in for each cue's MP3 duration. Media3 export must be validated on physical Android devices with varied codecs and video resolutions before production use.
 
 Dialogue split detection is implemented natively and runs locally. It should be device-tested against varied codecs, background music, noisy audio and different languages before claiming parity with the original FFmpeg detector.
