@@ -42,27 +42,56 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 @OptIn(UnstableApi::class)
 object VideoRenderEngine {
 
-    suspend fun mergeVideos(context: Context, clips: List<File>, outputFile: File) {
+    data class MergeClip(
+        val file: File,
+        val startMs: Long = 0L,
+        val endMs: Long? = null
+    )
+
+    suspend fun mergeVideos(context: Context, clips: List<MergeClip>, outputFile: File) {
         require(clips.size >= 2) { "Select at least two video clips to merge." }
         clips.forEachIndexed { index, clip ->
-            require(clip.isFile && clip.length() > 0L) { "Clip ${index + 1} is missing or empty." }
+            require(clip.file.isFile && clip.file.length() > 0L) { "Clip ${index + 1} is missing or empty." }
             val retriever = MediaMetadataRetriever()
-            try {
-                retriever.setDataSource(clip.absolutePath)
+            val durationMs = try {
+                retriever.setDataSource(clip.file.absolutePath)
                 require(retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO) == "yes") {
                     "Selected file ${index + 1} does not contain a video track."
                 }
+                retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
+                    ?: error("Could not read duration for clip ${index + 1}.")
             } finally {
                 retriever.release()
+            }
+            val endMs = clip.endMs ?: durationMs
+            require(clip.startMs >= 0L && endMs > clip.startMs && endMs <= durationMs + 500L) {
+                "Clip ${index + 1} has an invalid trim range."
             }
         }
         val sequenceBuilder = EditedMediaItemSequence.Builder(
             setOf(C.TRACK_TYPE_AUDIO, C.TRACK_TYPE_VIDEO)
         )
         clips.forEach { clip ->
-            sequenceBuilder.addItem(
-                EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(clip))).build()
-            )
+            val clipEndMs = clip.endMs ?: run {
+                val retriever = MediaMetadataRetriever()
+                try {
+                    retriever.setDataSource(clip.file.absolutePath)
+                    retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
+                        ?: error("Could not read clip duration.")
+                } finally {
+                    retriever.release()
+                }
+            }
+            val mediaItem = MediaItem.Builder()
+                .setUri(Uri.fromFile(clip.file))
+                .setClippingConfiguration(
+                    MediaItem.ClippingConfiguration.Builder()
+                        .setStartPositionMs(clip.startMs)
+                        .setEndPositionMs(clipEndMs)
+                        .build()
+                )
+                .build()
+            sequenceBuilder.addItem(EditedMediaItem.Builder(mediaItem).build())
         }
         val composition = Composition.Builder(listOf(sequenceBuilder.build())).build()
         outputFile.parentFile?.mkdirs()
