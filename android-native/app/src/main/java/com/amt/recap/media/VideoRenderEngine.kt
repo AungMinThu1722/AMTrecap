@@ -11,6 +11,8 @@ import android.media.MediaMetadataRetriever
 import android.net.Uri
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.audio.DefaultGainProvider
+import androidx.media3.common.audio.GainProcessor
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.CanvasOverlay
 import androidx.media3.effect.OverlayEffect
@@ -41,7 +43,11 @@ object VideoRenderEngine {
         parts: List<DialoguePartEntity>,
         outputFile: File,
         voice: String,
-        rate: Float
+        rate: Float,
+        originalAudioVolume: Float = 0.25f,
+        voiceVolume: Float = 1.0f,
+        bgmFile: File? = null,
+        bgmVolume: Float = 0.12f
     ) {
         require(sourceVideo.isFile) { "Source video file is missing." }
         val audioParts = parts.filter { part ->
@@ -78,7 +84,25 @@ object VideoRenderEngine {
             .addItem(videoItem)
             .build()
 
-        val audioSequences = audioParts.mapNotNull { part ->
+        val audioSequences = mutableListOf<EditedMediaItemSequence>()
+        val originalAudioRetriever = MediaMetadataRetriever()
+        val hasOriginalAudio = try {
+            originalAudioRetriever.setDataSource(sourceVideo.absolutePath)
+            originalAudioRetriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO) == "yes"
+        } finally {
+            originalAudioRetriever.release()
+        }
+        if (hasOriginalAudio && originalAudioVolume > 0f) {
+            val originalAudioItem = EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(sourceVideo)))
+                .setRemoveVideo(true)
+                .setEffects(audioGainEffects(originalAudioVolume))
+                .build()
+            audioSequences += EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_AUDIO))
+                .addItem(originalAudioItem)
+                .build()
+        }
+
+        val audioCueSequences = audioParts.mapNotNull { part ->
             val startMs = (part.startSeconds * 1000.0).toLong().coerceAtLeast(0L)
             if (startMs >= videoDurationMs) return@mapNotNull null
             val remainingMs = videoDurationMs - startMs
@@ -92,7 +116,9 @@ object VideoRenderEngine {
                         .build()
                 )
             }
-            val editedAudio = EditedMediaItem.Builder(mediaItemBuilder.build()).build()
+            val editedAudio = EditedMediaItem.Builder(mediaItemBuilder.build())
+                .setEffects(audioGainEffects(voiceVolume))
+                .build()
             val sequenceBuilder = EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_AUDIO))
             if (startMs > 0L) {
                 // An initial audio gap must explicitly create a silent audio track.
@@ -102,7 +128,32 @@ object VideoRenderEngine {
             sequenceBuilder.addItem(editedAudio)
             sequenceBuilder.build()
         }
-        require(audioSequences.isNotEmpty()) { "No audio cues fall within the source video timeline." }
+        audioSequences += audioCueSequences
+        if (bgmFile != null && bgmFile.isFile && bgmVolume > 0f) {
+            val bgmItemBuilder = MediaItem.Builder().setUri(Uri.fromFile(bgmFile))
+            val bgmRetriever = MediaMetadataRetriever()
+            val bgmDurationMs = try {
+                bgmRetriever.setDataSource(bgmFile.absolutePath)
+                bgmRetriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
+                    ?: error("Could not read BGM duration.")
+            } finally {
+                bgmRetriever.release()
+            }
+            if (bgmDurationMs > videoDurationMs) {
+                bgmItemBuilder.setClippingConfiguration(
+                    MediaItem.ClippingConfiguration.Builder()
+                        .setEndPositionMs(videoDurationMs)
+                        .build()
+                )
+            }
+            val bgmItem = EditedMediaItem.Builder(bgmItemBuilder.build())
+                .setEffects(audioGainEffects(bgmVolume))
+                .build()
+            audioSequences += EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_AUDIO))
+                .addItem(bgmItem)
+                .build()
+        }
+        require(audioSequences.isNotEmpty()) { "No audio tracks are available to render." }
 
         val composition = Composition.Builder(listOf(videoSequence) + audioSequences).build()
         outputFile.parentFile?.mkdirs()
@@ -137,6 +188,15 @@ object VideoRenderEngine {
             "Video export completed without producing a valid MP4 file."
         }
     }
+}
+
+@OptIn(UnstableApi::class)
+private fun audioGainEffects(volume: Float): Effects {
+    val gain = volume.coerceIn(0f, 1f)
+    return Effects(
+        listOf(GainProcessor(DefaultGainProvider.Builder(gain).build())),
+        emptyList()
+    )
 }
 
 /** Timestamp-aware transparent overlay; only the active audio cue is painted per frame. */
