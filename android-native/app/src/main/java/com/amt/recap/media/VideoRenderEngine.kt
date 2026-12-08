@@ -6,6 +6,7 @@ import android.graphics.Paint
 import android.graphics.PorterDuff
 import android.graphics.RectF
 import android.graphics.Typeface
+import android.icu.text.BreakIterator
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import androidx.media3.common.C
@@ -23,6 +24,7 @@ import androidx.media3.transformer.Transformer
 import com.amt.recap.data.DialoguePartEntity
 import java.io.File
 import java.security.MessageDigest
+import java.util.Locale
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -203,21 +205,35 @@ private class BurmeseSubtitleOverlay(
     }
 
     private fun wrapText(text: String, paint: Paint, maxWidth: Float): List<String> {
-        val words = text.split(Regex("\\s+")).filter { it.isNotBlank() }
-        if (words.isEmpty()) return emptyList()
+        if (text.isBlank()) return emptyList()
+
+        // Burmese text often has no spaces between words. Wrap at Unicode grapheme
+        // boundaries so Myanmar combining marks and stacked consonants stay intact.
+        val iterator = BreakIterator.getCharacterInstance(Locale("my"))
+        iterator.setText(text)
+        val graphemes = mutableListOf<String>()
+        var start = iterator.first()
+        var end = iterator.next()
+        while (end != BreakIterator.DONE) {
+            graphemes += text.substring(start, end)
+            start = end
+            end = iterator.next()
+        }
+
         val lines = mutableListOf<String>()
-        var line = ""
-        for (word in words) {
-            val candidate = if (line.isEmpty()) word else "$line $word"
+        var line = StringBuilder()
+        for (grapheme in graphemes) {
+            if (grapheme.isBlank() && line.isEmpty()) continue
+            val candidate = line.toString() + grapheme
             if (line.isNotEmpty() && paint.measureText(candidate) > maxWidth) {
-                lines += line
-                line = word
+                lines += line.toString().trimEnd()
+                line = StringBuilder(if (grapheme.isBlank()) "" else grapheme)
             } else {
-                line = candidate
+                line.append(grapheme)
             }
         }
-        if (line.isNotEmpty()) lines += line
-        return lines.take(3)
+        if (line.isNotEmpty()) lines += line.toString().trimEnd()
+        return lines.filter { it.isNotEmpty() }
     }
 }
 
