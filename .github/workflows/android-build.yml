@@ -1,4 +1,5 @@
 name: Android build
+# CI for native Android app on android-native.
 
 on:
   push:
