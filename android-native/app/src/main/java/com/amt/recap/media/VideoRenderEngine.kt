@@ -41,6 +41,59 @@ import kotlinx.coroutines.suspendCancellableCoroutine
  */
 @OptIn(UnstableApi::class)
 object VideoRenderEngine {
+
+    suspend fun mergeVideos(context: Context, clips: List<File>, outputFile: File) {
+        require(clips.size >= 2) { "Select at least two video clips to merge." }
+        clips.forEachIndexed { index, clip ->
+            require(clip.isFile && clip.length() > 0L) { "Clip ${index + 1} is missing or empty." }
+            val retriever = MediaMetadataRetriever()
+            try {
+                retriever.setDataSource(clip.absolutePath)
+                require(retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO) == "yes") {
+                    "Selected file ${index + 1} does not contain a video track."
+                }
+            } finally {
+                retriever.release()
+            }
+        }
+        val sequenceBuilder = EditedMediaItemSequence.Builder(
+            setOf(C.TRACK_TYPE_AUDIO, C.TRACK_TYPE_VIDEO)
+        )
+        clips.forEach { clip ->
+            sequenceBuilder.addItem(
+                EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(clip))).build()
+            )
+        }
+        val composition = Composition.Builder(listOf(sequenceBuilder.build())).build()
+        outputFile.parentFile?.mkdirs()
+        if (outputFile.exists()) outputFile.delete()
+        suspendCancellableCoroutine<Unit> { continuation ->
+            val transformer = Transformer.Builder(context.applicationContext)
+                .addListener(object : Transformer.Listener {
+                    override fun onCompleted(composition: Composition, exportResult: ExportResult) {
+                        if (continuation.isActive) continuation.resume(Unit)
+                    }
+                    override fun onError(
+                        composition: Composition,
+                        exportResult: ExportResult,
+                        exportException: ExportException
+                    ) {
+                        if (continuation.isActive) continuation.resumeWithException(exportException)
+                    }
+                })
+                .build()
+            continuation.invokeOnCancellation { transformer.cancel() }
+            try {
+                transformer.start(composition, outputFile.absolutePath)
+            } catch (error: Exception) {
+                if (continuation.isActive) continuation.resumeWithException(error)
+            }
+        }
+        check(outputFile.isFile && outputFile.length() > 0L) {
+            "Clip merge completed without producing a valid MP4 file."
+        }
+    }
+
     suspend fun renderDubbedVideo(
         context: Context,
         sourceVideo: File,
@@ -52,7 +105,11 @@ object VideoRenderEngine {
         voiceVolume: Float = 1.0f,
         bgmFile: File? = null,
         bgmVolume: Float = 0.12f,
-        logoFile: File? = null
+        logoFile: File? = null,
+        bgmLoop: Boolean = false,
+        bgmFade: Boolean = true,
+        logoScale: Float = 0.18f,
+        logoPosition: String = "Top right"
     ) {
         require(sourceVideo.isFile) { "Source video file is missing." }
         val audioParts = parts.filter { part ->
@@ -85,9 +142,16 @@ object VideoRenderEngine {
                 logoFile.absolutePath,
                 BitmapFactory.Options().apply { inSampleSize = sampleSize }
             ) ?: error("Could not decode the selected logo image.")
+            val logoAnchor = when (logoPosition) {
+                "Top left" -> -0.86f to 0.86f
+                "Bottom left" -> -0.86f to -0.86f
+                "Bottom right" -> 0.86f to -0.86f
+                else -> 0.86f to 0.86f
+            }
             val logoSettings = StaticOverlaySettings.Builder()
-                .setScale(0.18f, 0.18f)
-                .setBackgroundFrameAnchor(0.84f, 0.84f)
+                .setScale(logoScale.coerceIn(0.08f, 0.35f), logoScale.coerceIn(0.08f, 0.35f))
+                .setOverlayFrameAnchor(1f, 1f)
+                .setBackgroundFrameAnchor(logoAnchor.first, logoAnchor.second)
                 .build()
             videoOverlays += BitmapOverlay.createStaticBitmapOverlay(logoBitmap, logoSettings)
         }
@@ -167,11 +231,13 @@ object VideoRenderEngine {
                         .build()
                 )
             }
+            val effectiveBgmDurationUs = minOf(bgmDurationMs, videoDurationMs) * 1_000L
             val bgmItem = EditedMediaItem.Builder(bgmItemBuilder.build())
-                .setEffects(audioGainEffects(bgmVolume))
+                .setEffects(audioGainEffects(bgmVolume, effectiveBgmDurationUs, bgmFade))
                 .build()
             audioSequences += EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_AUDIO))
                 .addItem(bgmItem)
+                .setIsLooping(bgmLoop)
                 .build()
         }
         require(audioSequences.isNotEmpty()) { "No audio tracks are available to render." }
@@ -212,12 +278,25 @@ object VideoRenderEngine {
 }
 
 @OptIn(UnstableApi::class)
-private fun audioGainEffects(volume: Float): Effects {
-    val gain = volume.coerceIn(0f, 1f)
-    return Effects(
-        listOf(GainProcessor(DefaultGainProvider.Builder(gain).build())),
-        emptyList()
-    )
+private fun audioGainEffects(
+    volume: Float,
+    durationUs: Long? = null,
+    fadeInOut: Boolean = false
+): Effects {
+    val gainProvider = DefaultGainProvider.Builder(volume.coerceIn(0f, 1f))
+    if (fadeInOut && durationUs != null && durationUs > 0L) {
+        val fadeDurationUs = minOf(2_000_000L, durationUs / 2L)
+        if (fadeDurationUs > 0L) {
+            gainProvider
+                .addFadeAt(0L, fadeDurationUs, DefaultGainProvider.FADE_IN_LINEAR)
+                .addFadeAt(
+                    (durationUs - fadeDurationUs).coerceAtLeast(0L),
+                    fadeDurationUs,
+                    DefaultGainProvider.FADE_OUT_LINEAR
+                )
+        }
+    }
+    return Effects(listOf(GainProcessor(gainProvider.build())), emptyList())
 }
 
 /** Timestamp-aware transparent overlay; only the active audio cue is painted per frame. */
