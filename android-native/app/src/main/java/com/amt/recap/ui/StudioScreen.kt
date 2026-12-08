@@ -626,7 +626,7 @@ fun StudioScreen(project: ProjectEntity, projectDao: ProjectDao, onBack: () -> U
                     else Text("Render dubbed MP4")
                 }
                 Text(
-                    "Render သည် လက်ရှိကိုက်ညီသော Burmese MP3 များကို cue အချိန်အတိုင်းထည့်ပြီး အသံတစ်ခုချင်း၏ ကြာချိန်အတိုင်း မြန်မာစာတန်းကို video ပေါ်တွင် burn-in လုပ်ပေးသည်။ Original audio mix, BGM နှင့် logo overlay မပါသေးပါ။",
+                    "လက်ရှိကိုက်ညီသော Burmese MP3 များကို cue အချိန်အတိုင်းထည့်ပြီး မြန်မာစာတန်းကို burn-in လုပ်ပေးသည်။ Original audio, Burmese voice နှင့် BGM volume များကို ရောစပ်နိုင်ပြီး BGM loop/fade နှင့် logo overlay ကိုလည်း ထည့်နိုင်သည်။",
                     color = Color(0xFFE3B66D),
                     style = MaterialTheme.typography.bodySmall
                 )
