@@ -47,6 +47,10 @@ export interface StudioSettings {
   logoShape: "original" | "circle" | "square";
   logoX: number;
   logoY: number;
+  /** Animated GIF overlay (e.g. a subscribe button), independent of the logo. */
+  gifSize: number; // % of frame width 4 - 40
+  gifX: number; // % 0 - 94
+  gifY: number; // % 0 - 94
   bgmVolume: number;
   enableWatermark: boolean;
   watermarkText: string;
@@ -101,6 +105,9 @@ export const DEFAULT_SETTINGS: StudioSettings = {
   logoShape: "circle",
   logoX: 78,
   logoY: 5,
+  gifSize: 14,
+  gifX: 80,
+  gifY: 8,
   bgmVolume: 18,
   enableWatermark: false,
   watermarkText: "@AMTrecap",

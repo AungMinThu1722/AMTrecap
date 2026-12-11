@@ -46,6 +46,10 @@ export interface StudioSettings {
   logoShape: "original" | "circle" | "square";
   logoX: number; // % 0 - 90
   logoY: number; // % 0 - 90
+  /** Animated GIF overlay (e.g. subscribe button). Optional: absent = no GIF. */
+  gifSize?: number; // % of frame width 4 - 40
+  gifX?: number; // % 0 - 94
+  gifY?: number; // % 0 - 94
   bgmVolume: number; // 0 - 100
   enableWatermark: boolean;
   watermarkText: string;
@@ -85,6 +89,8 @@ export interface VideoJob {
   height: number;
   duration: number;
   logoPath?: string;
+  /** Animated GIF overlay (e.g. subscribe button), independent of the logo. */
+  gifPath?: string;
   bgmPath?: string;
   parts: DialoguePart[];
   mergedUrl?: string | null;

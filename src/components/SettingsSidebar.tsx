@@ -24,6 +24,8 @@ interface SettingsSidebarProps {
   ) => void;
   onUploadLogo: (file: File) => void;
   onUploadBgm: (file: File) => void;
+  onUploadGif: (file: File) => void;
+  gifUrl: string | null;
   bgmFilename: string | null;
   onProceedSplit: () => void;
   onStopProcess?: () => void;
@@ -45,6 +47,8 @@ export function SettingsSidebar({
   onUpdateSetting,
   onUploadLogo,
   onUploadBgm,
+  onUploadGif,
+  gifUrl,
   bgmFilename,
   onProceedSplit,
   onStopProcess,
@@ -765,6 +769,72 @@ export function SettingsSidebar({
                     onChange={(e) => onUpdateSetting("bgmVolume", Number(e.target.value))}
                     className="w-full"
                   />
+                </div>
+              )}
+
+              {/* GIF overlay (e.g. subscribe button) — independent of the logo */}
+              <div className="flex items-center justify-between pt-1">
+                <span className="text-slate-400 truncate max-w-[160px]">
+                  {gifUrl ? "GIF Overlay: attached" : "GIF Overlay (Optional)"}
+                </span>
+                <label className="px-2.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer whitespace-nowrap">
+                  Upload GIF
+                  <input
+                    type="file"
+                    accept="image/gif,.gif"
+                    disabled={!hasJob}
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (f) onUploadGif(f);
+                    }}
+                    className="hidden"
+                  />
+                </label>
+              </div>
+              {gifUrl && (
+                <div className="space-y-3">
+                  <div>
+                    <div className="flex justify-between text-slate-400 mb-1">
+                      <span>GIF Size</span>
+                      <span className="font-mono tabular-nums text-slate-200">{settings.gifSize}%</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={4}
+                      max={40}
+                      value={settings.gifSize}
+                      onChange={(e) => onUpdateSetting("gifSize", Number(e.target.value))}
+                      className="w-full"
+                    />
+                  </div>
+                  <div>
+                    <div className="flex justify-between text-slate-400 mb-1">
+                      <span>GIF Position X</span>
+                      <span className="font-mono tabular-nums text-slate-200">{settings.gifX}%</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={94}
+                      value={settings.gifX}
+                      onChange={(e) => onUpdateSetting("gifX", Number(e.target.value))}
+                      className="w-full"
+                    />
+                  </div>
+                  <div>
+                    <div className="flex justify-between text-slate-400 mb-1">
+                      <span>GIF Position Y</span>
+                      <span className="font-mono tabular-nums text-slate-200">{settings.gifY}%</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={94}
+                      value={settings.gifY}
+                      onChange={(e) => onUpdateSetting("gifY", Number(e.target.value))}
+                      className="w-full"
+                    />
+                  </div>
                 </div>
               )}
             </div>

@@ -119,6 +119,7 @@ type PersistedJob = {
   height: number;
   duration: number;
   logoFile: string | null;
+  gifFile: string | null;
   bgmFile: string | null;
   mergedUrl: string | null;
   mergedDuration: number | null;
@@ -134,6 +135,7 @@ function serializeJobCore(job: VideoJob): Omit<PersistedJob, "version"> {
     height: job.height,
     duration: job.duration,
     logoFile: job.logoPath ? path.basename(job.logoPath) : null,
+    gifFile: job.gifPath ? path.basename(job.gifPath) : null,
     bgmFile: job.bgmPath ? path.basename(job.bgmPath) : null,
     mergedUrl: job.mergedUrl ?? null,
     mergedDuration: job.mergedDuration ?? null,
@@ -209,6 +211,10 @@ function restorePersistedJobs(): void {
       if (state.logoFile) {
         const p = path.join(jobDir, state.logoFile);
         if (fs.existsSync(p)) job.logoPath = p;
+      }
+      if (state.gifFile) {
+        const p = path.join(jobDir, state.gifFile);
+        if (fs.existsSync(p)) job.gifPath = p;
       }
       if (state.bgmFile) {
         const p = path.join(jobDir, state.bgmFile);
@@ -423,6 +429,10 @@ async function startServer() {
         logoUrl: job.logoPath
           ? `/api/asset/${job.jobId}/logo?t=${Date.now()}`
           : null,
+        gifUrl: job.gifPath
+          ? `/api/asset/${job.jobId}/gif?t=${Date.now()}`
+          : null,
+        gifFilename: job.gifPath ? path.basename(job.gifPath) : null,
         bgmFilename: job.bgmPath ? path.basename(job.bgmPath) : null,
       },
       parts: job.parts,
@@ -460,6 +470,63 @@ async function startServer() {
     }
   });
 
+  // Wipe EVERYTHING for a fresh start (the Reset / Home button). Deletes all
+  // jobs from memory plus every job workspace on disk so nothing is restored
+  // on the next server start either. Only called explicitly by the user.
+  app.delete("/api/jobs", (_req, res) => {
+    try {
+      const deleted: string[] = [];
+      const failed: string[] = [];
+
+      for (const jobId of [...JOBS.keys()]) {
+        const job = JOBS.get(jobId)!;
+        try {
+          if (fs.existsSync(job.jobDir)) {
+            fs.rmSync(job.jobDir, { recursive: true, force: true });
+          }
+          deleted.push(jobId);
+        } catch {
+          failed.push(jobId);
+        }
+        JOBS.delete(jobId);
+        jobSnapshots.delete(jobId);
+      }
+
+      // Leftover job folders not in memory (e.g. restored-but-stale dirs)
+      if (fs.existsSync(WORKSPACE_DIR)) {
+        for (const entry of fs.readdirSync(WORKSPACE_DIR)) {
+          if (entry === "_uploads" || !isValidJobId(entry)) continue;
+          const p = path.join(WORKSPACE_DIR, entry);
+          try {
+            if (fs.statSync(p).isDirectory()) {
+              fs.rmSync(p, { recursive: true, force: true });
+              if (!deleted.includes(entry)) deleted.push(entry);
+            }
+          } catch {
+            failed.push(entry);
+          }
+        }
+      }
+
+      // Orphaned upload temp files (nothing references them once jobs are gone)
+      const uploadsDir = path.join(WORKSPACE_DIR, "_uploads");
+      if (fs.existsSync(uploadsDir)) {
+        for (const f of fs.readdirSync(uploadsDir)) {
+          try {
+            fs.rmSync(path.join(uploadsDir, f), { recursive: true, force: true });
+          } catch {
+            // in-flight upload handle; ignore
+          }
+        }
+      }
+
+      res.json({ ok: true, deleted, failed });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to reset workspace";
+      res.status(500).json({ error: msg });
+    }
+  });
+
   // Upload optional channel logo or background music
   app.post(
     "/api/upload-asset/:jobId/:type",
@@ -467,7 +534,10 @@ async function startServer() {
     (req, res) => {
       try {
         const { jobId, type } = req.params;
-        if (!isValidJobId(jobId) || (type !== "logo" && type !== "bgm")) {
+        if (
+          !isValidJobId(jobId) ||
+          (type !== "logo" && type !== "bgm" && type !== "gif")
+        ) {
           if (req.file?.path) fs.rmSync(req.file.path, { force: true });
           res.status(400).json({ error: "Invalid job or asset type" });
           return;
@@ -479,12 +549,15 @@ async function startServer() {
           return;
         }
 
-        const ext = path.extname(req.file.originalname).toLowerCase() || (type === "logo" ? ".png" : ".mp3");
+        const defaultExt = type === "logo" ? ".png" : type === "gif" ? ".gif" : ".mp3";
+        const ext = path.extname(req.file.originalname).toLowerCase() || defaultExt;
         const destPath = resolveConfinedPath(job.jobDir, `${type}${ext}`);
         fs.renameSync(req.file.path, destPath);
 
         if (type === "logo") {
           job.logoPath = destPath;
+        } else if (type === "gif") {
+          job.gifPath = destPath;
         } else {
           job.bgmPath = destPath;
         }
@@ -544,7 +617,8 @@ async function startServer() {
       return;
     }
     const job = JOBS.get(jobId);
-    const assetPath = type === "logo" ? job?.logoPath : job?.bgmPath;
+    const assetPath =
+      type === "logo" ? job?.logoPath : type === "gif" ? job?.gifPath : job?.bgmPath;
     if (!job || !assetPath || !fs.existsSync(assetPath)) {
       res.status(404).json({ error: "Asset not found" });
       return;
@@ -995,7 +1069,8 @@ async function startServer() {
         job.logoPath,
         job.bgmPath,
         bgmOffsetSec,
-        subtitleFontSize
+        subtitleFontSize,
+        job.gifPath
       );
 
       part.syncInfo = syncInfo;

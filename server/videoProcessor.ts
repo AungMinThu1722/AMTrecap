@@ -424,7 +424,9 @@ export async function renderDubbedClip(
   bgmPath?: string,
   bgmOffsetSec = 0,
   /** Job-wide unified subtitle size so every clip uses the same font size. */
-  subtitleFontSize?: number
+  subtitleFontSize?: number,
+  /** Animated GIF overlay (e.g. subscribe button), independent of the logo. */
+  gifPath?: string
 ): Promise<{
   outputPath: string;
   syncInfo: DialoguePart["syncInfo"];
@@ -600,7 +602,11 @@ export async function renderDubbedClip(
 
   // Build FFmpeg Filter Complex
   const vFilters: string[] = [
-    `setpts=${videoPtsFactor.toFixed(4)}*PTS`,
+    // Rebase to zero before applying the speed factor: sources whose first
+    // frame is not at PTS 0 (start_time offsets, edit lists, delayed video
+    // streams) would otherwise have every frame pushed past `-t finalDur`,
+    // leaving the encoder with zero frames ("Could not open encoder before EOF").
+    `setpts=(PTS-STARTPTS)*${videoPtsFactor.toFixed(4)}`,
     "fps=30",
     "setsar=1",
   ];
@@ -817,10 +823,28 @@ export async function renderDubbedClip(
   }
 
   // Optional Channel Logo Overlay
+  // If the part window falls outside the video stream (delayed video track,
+  // truncated video, gap), seeking there yields zero frames and the encoder
+  // fails with "Could not open encoder before EOF" while audio still works.
+  // Fall back to the nearest footage instead of failing the whole part.
+  let seekStart = part.start;
+  const vWindow = await getVideoStreamWindow(videoPath);
+  if (vWindow) {
+    const clipEnd = part.start + clipDur;
+    const intersects = clipEnd > vWindow.start + 0.05 && part.start < vWindow.end - 0.05;
+    if (!intersects) {
+      const span = Math.min(clipDur, vWindow.end - vWindow.start);
+      seekStart = Math.max(vWindow.start, Math.min(part.start, vWindow.end - span));
+      console.warn(
+        `[render] part #${partId}: video stream covers ${vWindow.start.toFixed(2)}-${vWindow.end.toFixed(2)}s, ` +
+          `part ${part.start.toFixed(2)}-${clipEnd.toFixed(2)}s has no video; using ${seekStart.toFixed(2)}s`
+      );
+    }
+  }
   const inputArgs: string[] = [
     "-y",
     "-ss",
-    String(part.start),
+    String(seekStart),
     "-t",
     String(clipDur),
     "-i",
@@ -846,6 +870,14 @@ export async function renderDubbedClip(
     inputArgs.push("-stream_loop", "-1", "-i", bgmResolved);
   }
 
+  // Animated GIF overlay (subscribe button etc). -stream_loop -1 keeps it
+  // repeating for the whole clip length.
+  const gifResolved = gifPath && fs.existsSync(gifPath) ? path.resolve(gifPath) : null;
+  const gifInputIdx = gifResolved ? nextInputIdx++ : -1;
+  if (gifResolved) {
+    inputArgs.push("-stream_loop", "-1", "-i", gifResolved);
+  }
+
   if (hasLogo) {
     const logoW = ensureEven(Math.max(40, Math.round(outW * (settings.logoSize / 100))));
     const lx = Math.round(outW * (settings.logoX / 100));
@@ -855,12 +887,25 @@ export async function renderDubbedClip(
     currentLabel = "after_logo";
   }
 
+  if (gifResolved) {
+    const gifW = ensureEven(Math.max(40, Math.round(outW * ((settings.gifSize ?? 14) / 100))));
+    const gx = Math.round(outW * ((settings.gifX ?? 80) / 100));
+    const gy = Math.round(outH * ((settings.gifY ?? 8) / 100));
+    // yuva420p keeps the GIF's transparent pixels transparent.
+    filterParts.push(`[${gifInputIdx}:v]scale=${gifW}:-1,format=yuva420p[gif_scaled]`);
+    filterParts.push(`[${currentLabel}][gif_scaled]overlay=${gx}:${gy}[after_gif]`);
+    currentLabel = "after_gif";
+  }
+
   // Burn-in Faint Text Watermark.
   // The ffmpeg command runs with cwd=rendersDir, so a relative fontsdir
   // avoids Windows drive-letter colons (D:) that break filter parsing.
   const relFontsDir = path.relative(path.resolve(rendersDir), getFontsDir())
     .replace(/\\/g, "/");
-  const fontsDirOpt = `:fontsdir=${relFontsDir.replace(/ /g, "\\ ")}`;
+  // Spaces and the drive-letter colon must both be escaped or the filtergraph
+  // parser splits the option (e.g. fontsdir=D:/... -> "No option name near").
+  // The colon needs a double backslash: one level is eaten by the graph parser.
+  const fontsDirOpt = `:fontsdir=${relFontsDir.replace(/ /g, "\\ ").replace(/:/g, "\\\\:")}`;
   if (settings.enableWatermark && settings.watermarkText?.trim() && fs.existsSync(wmAss)) {
     filterParts.push(`[${currentLabel}]ass=${path.basename(wmAss)}${fontsDirOpt}[after_wm]`);
     currentLabel = "after_wm";
@@ -910,7 +955,7 @@ export async function renderDubbedClip(
       }
       atempoChain.push(`atempo=${rem.toFixed(4)}`);
       atempoChain.push(`apad=whole_dur=${finalDur.toFixed(3)}`);
-      filterParts.push(`[0:a]${atempoChain.join(",")}[outa_orig]`);
+      filterParts.push(`[0:a]asetpts=PTS-STARTPTS,${atempoChain.join(",")}[outa_orig]`);
       audioMap = "[outa_orig]";
     }
   }
@@ -948,6 +993,10 @@ export async function renderDubbedClip(
       maxBuffer: 20 * 1024 * 1024,
     });
   } catch (err) {
+    // Keep the exact command in the server log: the UI only shows the tail.
+    console.error(
+      `[render] part #${partId} ffmpeg failed\n  cmd: ${getFfmpegBin()} ${cmdArgs.join(" ")}`
+    );
     throw formatFfmpegError(err);
   }
 
@@ -1105,6 +1154,37 @@ async function hasAudioStream(filePath: string): Promise<boolean> {
     return stdout.trim().length > 0;
   } catch {
     return false;
+  }
+}
+
+/**
+ * Time window covered by the first video stream. Some sources start the video
+ * track late (or end it early); seeking into a window with no video frames
+ * leaves the encoder with nothing to encode while audio still works.
+ */
+async function getVideoStreamWindow(
+  filePath: string
+): Promise<{ start: number; end: number } | null> {
+  try {
+    const { stdout } = await execFileAsync(getFfprobeBin(), [
+      "-v",
+      "error",
+      "-select_streams",
+      "v:0",
+      "-show_entries",
+      "stream=start_time,duration",
+      "-of",
+      "json",
+      filePath,
+    ]);
+    const stream = JSON.parse(stdout)?.streams?.[0];
+    if (!stream) return null;
+    const start = Number(stream.start_time ?? 0);
+    const dur = Number(stream.duration ?? 0);
+    if (!Number.isFinite(start) || !Number.isFinite(dur) || dur <= 0.2) return null;
+    return { start, end: start + dur };
+  } catch {
+    return null;
   }
 }
 

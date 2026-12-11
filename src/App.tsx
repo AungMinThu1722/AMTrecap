@@ -43,6 +43,7 @@ export default function App() {
     return DEFAULT_SETTINGS;
   });
   const [logoUrl, setLogoUrl] = useState<string | null>(null);
+  const [gifUrl, setGifUrl] = useState<string | null>(null);
   const [bgmFilename, setBgmFilename] = useState<string | null>(null);
 
   const [activeProcess, setActiveProcess] = useState<ActiveProcess>(null);
@@ -98,6 +99,7 @@ export default function App() {
         setParts(Array.isArray(d.parts) ? d.parts : []);
         setMergedVideo(d.merged || null);
         setLogoUrl(d.job.logoUrl || null);
+        setGifUrl(d.job.gifUrl || null);
         setBgmFilename(d.job.bgmFilename || null);
         setActiveTab(d.parts?.length ? "sync" : "studio");
       })
@@ -219,7 +221,6 @@ export default function App() {
   };
 
   const handleResetAndReturnHome = async () => {
-    const jobToDelete = job?.jobId;
     cancelBatchRef.current = true;
     for (const c of abortControllersRef.current) c.abort();
     abortControllersRef.current.clear();
@@ -239,15 +240,16 @@ export default function App() {
     setFailedRenderMap({});
     setMergedVideo(null);
     setLogoUrl(null);
+    setGifUrl(null);
     setBgmFilename(null);
     setActiveTab("studio");
 
-    if (jobToDelete) {
-      try {
-        await fetch(`/api/job/${jobToDelete}`, { method: "DELETE" });
-      } catch {
-        // Ignore cleanup network errors since UI already reset cleanly
-      }
+    // Reset / Home wipes ALL jobs (memory + workspace on disk) so the app
+    // starts completely fresh and nothing is restored on the next start.
+    try {
+      await fetch("/api/jobs", { method: "DELETE" });
+    } catch {
+      // Ignore cleanup network errors since UI already reset cleanly
     }
   };
 
@@ -289,6 +291,7 @@ export default function App() {
       setFailedRenderMap({});
       setMergedVideo(null);
       setLogoUrl(null);
+      setGifUrl(null);
       setBgmFilename(null);
       setActiveTab("studio");
       if (prevJobId && prevJobId !== data.jobId) {
@@ -326,6 +329,7 @@ export default function App() {
       setFailedRenderMap({});
       setMergedVideo(null);
       setLogoUrl(null);
+      setGifUrl(null);
       setBgmFilename(null);
       setActiveTab("studio");
       if (prevJobId && prevJobId !== data.jobId) {
@@ -341,11 +345,13 @@ export default function App() {
     }
   };
 
-  const handleUploadAsset = async (type: "logo" | "bgm", file: File) => {
+  const handleUploadAsset = async (type: "logo" | "bgm" | "gif", file: File) => {
     if (!job) return;
     setErrorMessage("");
     setActiveProcess("upload");
-    setBusyMessage(`Uploading ${type === "logo" ? "channel logo" : "background music"}...`);
+    setBusyMessage(
+      `Uploading ${type === "logo" ? "channel logo" : type === "gif" ? "GIF overlay" : "background music"}...`
+    );
     const form = new FormData();
     form.append("file", file);
     try {
@@ -359,6 +365,8 @@ export default function App() {
       if (!res.ok) throw new Error(data.error || "Asset upload failed");
       if (type === "logo") {
         setLogoUrl(data.assetUrl);
+      } else if (type === "gif") {
+        setGifUrl(data.assetUrl);
       } else {
         setBgmFilename(data.filename);
       }
@@ -997,6 +1005,7 @@ export default function App() {
               <StudioPreview
                 job={job}
                 logoUrl={logoUrl}
+                gifUrl={gifUrl}
                 settings={settings}
                 onUpdateSetting={updateSetting}
                 onUploadVideo={handleUploadVideo}
@@ -1014,6 +1023,8 @@ export default function App() {
                 onUpdateSetting={updateSetting}
                 onUploadLogo={(f) => handleUploadAsset("logo", f)}
                 onUploadBgm={(f) => handleUploadAsset("bgm", f)}
+                onUploadGif={(f) => handleUploadAsset("gif", f)}
+                gifUrl={gifUrl}
                 bgmFilename={bgmFilename}
                 onProceedSplit={() => handleSplit(0.5, 8.0, 0.25)}
                 onStopProcess={handleStopProcess}

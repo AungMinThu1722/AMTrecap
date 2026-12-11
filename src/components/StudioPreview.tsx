@@ -13,6 +13,7 @@ type PreviewStatus = {
 interface StudioPreviewProps {
   job: VideoJobInfo | null;
   logoUrl: string | null;
+  gifUrl: string | null;
   settings: StudioSettings;
   onUpdateSetting: <K extends keyof StudioSettings>(
     key: K,
@@ -47,6 +48,7 @@ const PREVIEW_FRAME_SIZE: Record<AspectRatioKey, [number, number]> = {
 export function StudioPreview({
   job,
   logoUrl,
+  gifUrl,
   settings,
   onUpdateSetting,
   onUploadVideo,
@@ -398,6 +400,20 @@ export function StudioPreview({
                   ? "rounded-md aspect-square"
                   : ""
               }`}
+            />
+          )}
+
+          {/* GIF Overlay (e.g. subscribe button) — independent of the logo */}
+          {gifUrl && (
+            <img
+              src={gifUrl}
+              alt="GIF overlay"
+              style={{
+                left: `${settings.gifX}%`,
+                top: `${settings.gifY}%`,
+                width: `${settings.gifSize}%`,
+              }}
+              className="absolute pointer-events-none object-contain drop-shadow-md"
             />
           )}
 
