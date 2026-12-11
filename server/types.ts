@@ -38,7 +38,7 @@ export interface StudioSettings {
   colorPreset: "none" | "vintage" | "warm" | "cool" | "punchy" | "matte" | "mono";
   colorIntensity: number; // 0 - 100
   enableFreezeFrame: boolean;
-  freezeInterval: number; // seconds (4, 6, 10)
+  freezeInterval: number; // seconds (4, 6, 10, 20)
   freezeDuration: number; // seconds (1, 2, 3)
   zoomPower: number; // 1.0 - 1.5
   randomZoom?: boolean;

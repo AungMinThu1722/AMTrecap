@@ -970,8 +970,8 @@ export function SettingsSidebar({
                     <span>Freeze Interval (Every N sec)</span>
                     <span className="font-mono tabular-nums text-slate-200">{settings.freezeInterval}s</span>
                   </div>
-                  <div className="grid grid-cols-3 gap-1.5 mb-2">
-                    {[4, 6, 10].map((sec) => (
+                  <div className="grid grid-cols-4 gap-1.5 mb-2">
+                    {[4, 6, 10, 20].map((sec) => (
                       <button
                         key={sec}
                         type="button"
@@ -989,7 +989,7 @@ export function SettingsSidebar({
                   <input
                     type="range"
                     min={3}
-                    max={12}
+                    max={20}
                     step={1}
                     value={settings.freezeInterval}
                     onChange={(e) => onUpdateSetting("freezeInterval", Number(e.target.value))}
