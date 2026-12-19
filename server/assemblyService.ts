@@ -2,11 +2,18 @@ import fs from "fs";
 import path from "path";
 import { execFile } from "child_process";
 import { promisify } from "util";
+import { Agent, setGlobalDispatcher } from "undici";
 import { getFfmpegBin, formatFfmpegError } from "./ffmpegPath.ts";
 import { getAssemblyApiKey, isAssemblyConfigured } from "./envConfig.ts";
 import type { DialoguePart } from "./types.ts";
 
 const execFileAsync = promisify(execFile);
+
+// Connections to api.assemblyai.com from this machine vary between ~3s and
+// 20s (slow international route). undici's built-in fetch gives up after 10s
+// (UND_ERR_CONNECT_TIMEOUT) which was failing EVERY upload/create/poll —
+// raise the shared dispatcher's connect cap for all of Node's fetch calls.
+setGlobalDispatcher(new Agent({ connect: { timeout: 60_000 } }));
 
 const ASSEMBLYAI_BASE_URL = "https://api.assemblyai.com/v2";
 
@@ -45,6 +52,107 @@ function normalizeAssemblyError(status: number, rawBody: string): Error {
     return new Error("AssemblyAI rate limit reached (429). Please wait a few seconds and retry.");
   }
   return new Error(`AssemblyAI error (${status}): ${detail || "Request failed"}`);
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** User-initiated abort (cancel button / page closed) — never retryable. */
+function isUserAbort(err: unknown, userSignal?: AbortSignal): boolean {
+  if (userSignal?.aborted) return true;
+  const msg = err instanceof Error ? err.message : String(err);
+  return /cancelled by user/i.test(msg);
+}
+
+function describeFetchError(err: unknown): string {
+  const msg = err instanceof Error ? err.message : String(err);
+  const cause =
+    err instanceof Error && err.cause
+      ? (err.cause as { code?: string; message?: string })
+      : null;
+  const code = cause?.code || cause?.message;
+  return code ? `${msg} [${code}]` : msg;
+}
+
+/**
+ * Transient transport failures worth retrying: DNS, connect timeout
+ * (undici gives up at 10s), reset sockets, per-attempt timeouts.
+ * User aborts and HTTP-level errors are NOT retryable here.
+ */
+function isRetryableNetworkError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  const isTimeoutError =
+    err instanceof Error && (err.name === "TimeoutError" || /timed out|timeout/i.test(msg));
+  if (/cancelled by user/i.test(msg)) return false;
+  // A plain "aborted" means OUR user signal fired — not a network blip.
+  if (/abort/i.test(msg) && !isTimeoutError) return false;
+  const cause =
+    err instanceof Error && err.cause
+      ? (err.cause as { code?: string; message?: string })
+      : null;
+  const causeTxt = `${cause?.code || ""} ${cause?.message || ""}`;
+  return /fetch failed|connect|ETIMEDOUT|ECONNRESET|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|EPIPE|UND_ERR|socket hang up|timeout|timed out/i.test(
+    `${msg} ${causeTxt}`
+  );
+}
+
+interface AaiFetchOptions {
+  /** User cancellation signal (cancel button / client disconnect). */
+  signal?: AbortSignal;
+  /** Total tries including the first (default 3). */
+  attempts?: number;
+  /** Wall-clock cap per attempt so a hung connect can't stall the run. */
+  timeoutMs?: number;
+  /** Short label for log lines (upload / create-transcript / poll). */
+  label: string;
+}
+
+/**
+ * fetch() with per-attempt timeout + jittered-backoff retry for transient
+ * network failures. AssemblyAI connectivity from this machine is slow and
+ * intermittently drops mid-connect ("fetch failed"), which previously
+ * aborted the whole transcription on the first blip.
+ */
+async function aaiFetch(
+  url: string,
+  init: RequestInit,
+  opts: AaiFetchOptions
+): Promise<Response> {
+  const attempts = Math.max(1, opts.attempts ?? 3);
+  const timeoutMs = opts.timeoutMs ?? 30_000;
+  let lastErr: unknown = null;
+
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    if (opts.signal?.aborted) throw new Error("Transcription cancelled by user.");
+
+    const timeoutCtrl = new AbortController();
+    const timer = setTimeout(() => {
+      timeoutCtrl.abort(new DOMException("Attempt timed out", "TimeoutError"));
+    }, timeoutMs);
+    const onUserAbort = () => timeoutCtrl.abort(opts.signal?.reason);
+    if (opts.signal) {
+      if (opts.signal.aborted) clearTimeout(timer);
+      else opts.signal.addEventListener("abort", onUserAbort, { once: true });
+    }
+
+    try {
+      return await fetch(url, { ...init, signal: timeoutCtrl.signal });
+    } catch (err) {
+      lastErr = err;
+      if (isUserAbort(err, opts.signal)) {
+        throw new Error("Transcription cancelled by user.");
+      }
+      if (!isRetryableNetworkError(err) || attempt === attempts) throw err;
+      const delayMs = 750 * attempt;
+      console.warn(
+        `[assemblyai] ${opts.label} attempt ${attempt}/${attempts} failed (${describeFetchError(err)}) — retrying in ${delayMs}ms`
+      );
+      await sleep(delayMs);
+    } finally {
+      clearTimeout(timer);
+      opts.signal?.removeEventListener("abort", onUserAbort);
+    }
+  }
+  throw lastErr || new Error("AssemblyAI request failed.");
 }
 
 function joinTokensForLanguage(tokens: string[], sourceLanguage: string): string {
@@ -134,7 +242,8 @@ function mapWordsToParts(
 async function createTranscriptJob(
   apiKey: string,
   audioUrl: string,
-  languageCode: string
+  languageCode: string,
+  signal?: AbortSignal
 ): Promise<string> {
   const candidatePayloads = [
     {
@@ -158,14 +267,18 @@ async function createTranscriptJob(
 
   let lastError: Error | null = null;
   for (const payload of candidatePayloads) {
-    const res = await fetch(`${ASSEMBLYAI_BASE_URL}/transcript`, {
-      method: "POST",
-      headers: {
-        authorization: apiKey,
-        "content-type": "application/json",
+    const res = await aaiFetch(
+      `${ASSEMBLYAI_BASE_URL}/transcript`,
+      {
+        method: "POST",
+        headers: {
+          authorization: apiKey,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify(payload),
       },
-      body: JSON.stringify(payload),
-    });
+      { label: "create-transcript", signal, attempts: 3, timeoutMs: 30_000 }
+    );
 
     const text = await res.text();
     if (res.ok) {
@@ -234,16 +347,20 @@ export async function transcribeVideoWithAssemblyAI(
 
     const audioBuffer = fs.readFileSync(fullAudioPath);
 
-    // 2. Upload audio binary once to AssemblyAI
-    const uploadRes = await fetch(`${ASSEMBLYAI_BASE_URL}/upload`, {
-      method: "POST",
-      headers: {
-        authorization: apiKey,
-        "content-type": "application/octet-stream",
+    // 2. Upload audio binary once to AssemblyAI (retry: large bodies over a
+    // slow link are the most likely place for a connection drop)
+    const uploadRes = await aaiFetch(
+      `${ASSEMBLYAI_BASE_URL}/upload`,
+      {
+        method: "POST",
+        headers: {
+          authorization: apiKey,
+          "content-type": "application/octet-stream",
+        },
+        body: audioBuffer,
       },
-      body: audioBuffer,
-      signal,
-    });
+      { label: "upload", signal, attempts: 3, timeoutMs: 120_000 }
+    );
 
     const uploadText = await uploadRes.text();
     if (!uploadRes.ok) {
@@ -263,7 +380,7 @@ export async function transcribeVideoWithAssemblyAI(
       my: "my",
     };
     const langCode = langMap[sourceLanguage] || "zh";
-    const transcriptId = await createTranscriptJob(apiKey, uploadJson.upload_url, langCode);
+    const transcriptId = await createTranscriptJob(apiKey, uploadJson.upload_url, langCode, signal);
 
     // 4. Poll until completed (up to ~15 minutes for extra-long videos)
     const maxAttempts = 450;
@@ -276,10 +393,11 @@ export async function transcribeVideoWithAssemblyAI(
         throw new Error("Transcription cancelled by user.");
       }
 
-      const pollRes = await fetch(`${ASSEMBLYAI_BASE_URL}/transcript/${transcriptId}`, {
-        headers: { authorization: apiKey },
-        signal,
-      });
+      const pollRes = await aaiFetch(
+        `${ASSEMBLYAI_BASE_URL}/transcript/${transcriptId}`,
+        { headers: { authorization: apiKey } },
+        { label: "poll", signal, attempts: 2, timeoutMs: 30_000 }
+      );
       const pollText = await pollRes.text();
       if (!pollRes.ok) {
         if (pollRes.status >= 500 && attempt < maxAttempts - 1) {

@@ -20,6 +20,7 @@ import {
   buildTranslationPrompt,
   parseTranslatedScript,
   translatePartsWithGemini,
+  TRANSLATE_CONTEXT_TAIL,
 } from "./server/geminiService.ts";
 import {
   isAssemblyConfigured,
@@ -291,7 +292,7 @@ async function startServer() {
   // Synthesize real voice sample
   app.post("/api/voices/sample", async (req, res) => {
     try {
-      const voiceId = String(req.body?.voiceId || "my-MM-ThihaNeural");
+      const voiceId = String(req.body?.voiceId || "it-IT-GiuseppeMultilingualNeural");
       const speed = Math.max(0.8, Math.min(1.4, Number(req.body?.speed || 1.0)));
       const voice = AVAILABLE_VOICES.find((v) => v.id === voiceId);
       if (!voice) {
@@ -736,8 +737,26 @@ async function startServer() {
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
           const isAuthErr = /API key|401|403|Settings > Secrets/i.test(msg);
+          // User cancel / client disconnect: report cancellation directly.
+          // Falling through to Gemini here only burns calls on a
+          // location-blocked provider and hides what really happened.
+          const isCancelled =
+            reqAbort.signal.aborted || /cancelled by user/i.test(msg);
+          if (isCancelled) {
+            res.status(499).json({ error: "Transcription cancelled." });
+            return;
+          }
           if (requestedProvider === "auto" && geminiConfigured && !isAuthErr) {
-            console.warn("[transcribe] AssemblyAI fallback to Gemini:", msg);
+            const cause =
+              err instanceof Error && err.cause
+                ? ((err.cause as { code?: string; message?: string }).code ||
+                    (err.cause as { message?: string }).message ||
+                    "unknown")
+                : null;
+            console.warn(
+              "[transcribe] AssemblyAI fallback to Gemini:",
+              cause ? `${msg} (cause: ${cause})` : msg
+            );
             providerUsed = "gemini";
             results = await transcribePartsParallel(
               job.parts,
@@ -789,11 +808,17 @@ async function startServer() {
     }
     const startId = req.query.start ? Number(req.query.start) : null;
     const endId = req.query.end ? Number(req.query.end) : null;
-    const targetParts =
-      startId && endId && Number.isFinite(startId) && Number.isFinite(endId)
-        ? job.parts.filter((p) => p.id >= startId && p.id <= endId)
-        : job.parts;
-    res.json({ prompt: buildTranslationPrompt(targetParts) });
+    const hasRange =
+      startId && endId && Number.isFinite(startId) && Number.isFinite(endId);
+    const targetParts = hasRange
+      ? job.parts.filter((p) => p.id >= startId! && p.id <= endId!)
+      : job.parts;
+    // Preceding dialogue as context so Gemini/ChatGPT knows the story and
+    // gets pronouns right, even when copying a mid-movie range manually.
+    const contextParts = hasRange
+      ? job.parts.filter((p) => p.id < startId!).slice(-TRANSLATE_CONTEXT_TAIL)
+      : [];
+    res.json({ prompt: buildTranslationPrompt(targetParts, contextParts) });
   });
 
   // Parse Paste All translated script
@@ -864,9 +889,22 @@ async function startServer() {
         ? job.parts.filter((p) => partIds.has(p.id))
         : job.parts;
 
-      const { parsed } = await translatePartsWithGemini(targetParts);
+      // Give Gemini the preceding dialogue (story + speaker gender) so
+      // pronouns like ကျွန်တော်/ကျွန်မ stay correct across the batch.
+      const firstId = targetParts[0]?.id;
+      const contextParts =
+        typeof firstId === "number"
+          ? job.parts
+              .filter((p) => p.id < firstId)
+              .slice(-TRANSLATE_CONTEXT_TAIL)
+          : [];
+
+      const { parsed } = await translatePartsWithGemini(targetParts, contextParts);
+      // Apply only to the requested parts: context lines must never
+      // overwrite real translations if the model echoes them back.
+      const targetIds = new Set(targetParts.map((p) => p.id));
       for (const part of job.parts) {
-        if (parsed[part.id]) {
+        if (targetIds.has(part.id) && parsed[part.id]) {
           part.translatedText = parsed[part.id];
           part.useOriginalSound = false;
         }
@@ -943,7 +981,7 @@ async function startServer() {
         return;
       }
 
-      const voice = String(req.body?.voice || "my-MM-ThihaNeural");
+      const voice = String(req.body?.voice || "it-IT-GiuseppeMultilingualNeural");
       const speed = Math.max(0.8, Math.min(1.4, Number(req.body?.speed || 1.0)));
       const force = Boolean(req.body?.force);
 

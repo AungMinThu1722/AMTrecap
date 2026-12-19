@@ -217,7 +217,10 @@ export async function transcribeAudioChunk(
   throw normalizeGeminiError(lastError);
 }
 
-export function buildTranslationPrompt(parts: DialoguePart[]): string {
+export function buildTranslationPrompt(
+  parts: DialoguePart[],
+  contextParts: DialoguePart[] = []
+): string {
   const header = `[INSTRUCTION FOR AI TRANSLATOR / GEMINI / CHATGPT]
 Please translate each of the numbered video dialogue parts below into မြန်မာ (Myanmar).
 CRITICAL: These numbered parts are individual character spoken dialogues / conversational turns (ဇာတ်လမ်းဇာတ်ကွက် စကားပြော အပြန်အလှန်များ).
@@ -244,9 +247,33 @@ CRITICAL DUBBING & DIALOGUE RULES:
    - Directly underneath, write ONLY the spoken dialogue lines for that part.
    - Separate each part with the exact delimiter line: ----------------------------------------
    - Return ONLY the translated parts with their exact headers and delimiter lines.
+6. CONTEXT LINES (ဇာတ်လမ်းနောက်ခံ သိရှိရန်):
+   - Lines labeled [CONTEXT ONLY — Part X ...] are PRECEDING dialogue given ONLY so you know the story, who is speaking, relationships, and each speaker's gender.
+   - NEVER translate, copy, or output any [CONTEXT ONLY] line in your reply.
+   - Use them to choose the correct pronouns (ကျွန်တော် / ကျွန်မ / ကျွန်တော်တို့ / ကျွန်မတို့ / ခင်ဗျား / ရှင် / နင် / သူ / သူမ ...) and keep each speaker's identity consistent across every part.
 
-[INPUT TRANSCRIPT PARTS TO TRANSLATE]
 `;
+
+  // Preceding dialogue shown to the model for story/pronoun context only.
+  // Labeled [CONTEXT ONLY — ...] so parseTranslatedScript never matches them
+  // even if the model echoes a line back.
+  const contextBlocks = contextParts
+    .filter(
+      (p) =>
+        !p.useOriginalSound &&
+        !p.sourceText?.includes("(No speech") &&
+        Boolean(p.sourceText?.trim())
+    )
+    .map((p) => {
+      const range = `${formatMmSs(p.start)} - ${formatMmSs(p.end)}`;
+      return `[CONTEXT ONLY — Part ${p.id} • ${range}]\n${p.sourceText!.trim()}`;
+    });
+  const contextSection =
+    contextBlocks.length > 0
+      ? `[CONTEXT ONLY — PRECEDING DIALOGUE (reference only, do NOT output these lines)]\n${contextBlocks.join(
+          "\n----------------------------------------\n"
+        )}\n----------------------------------------\n`
+      : "";
 
   const spokenParts = parts.filter(
     (p) =>
@@ -262,7 +289,12 @@ CRITICAL DUBBING & DIALOGUE RULES:
     return `[Part ${p.id} • ${range}]\n${src}`;
   });
 
-  return header + blocks.join("\n----------------------------------------\n");
+  return (
+    header +
+    contextSection +
+    "[INPUT TRANSCRIPT PARTS TO TRANSLATE]\n" +
+    blocks.join("\n----------------------------------------\n")
+  );
 }
 
 export function parseTranslatedScript(rawText: string): Record<number, string> {
@@ -324,8 +356,13 @@ export function parseTranslatedScript(rawText: string): Record<number, string> {
   return parsed;
 }
 
+// Preceding dialogue attached to each Gemini call so the model knows the
+// story, speakers and gender (fixes wrong pronouns) without changing model.
+export const TRANSLATE_CONTEXT_TAIL = 10;
+
 export async function translatePartsWithGemini(
-  parts: DialoguePart[]
+  parts: DialoguePart[],
+  contextParts: DialoguePart[] = []
 ): Promise<{ rawOutput: string; parsed: Record<number, string> }> {
   const ai = getGeminiClient();
   const spokenParts = parts.filter(
@@ -333,13 +370,20 @@ export async function translatePartsWithGemini(
   );
   const sourceList = spokenParts.length > 0 ? spokenParts : parts;
 
-  const chunkSize = 35;
+  const chunkSize = 50;
   const allParsed: Record<number, string> = {};
   const rawChunks: string[] = [];
 
   for (let i = 0; i < sourceList.length; i += chunkSize) {
     const batch = sourceList.slice(i, i + chunkSize);
-    const prompt = buildTranslationPrompt(batch);
+    // First chunk uses the caller's preceding context (parts before the
+    // range); later chunks reuse parts already inside this call so chunk
+    // boundaries keep story continuity as well.
+    const chunkContext =
+      i === 0
+        ? contextParts
+        : sourceList.slice(Math.max(0, i - TRANSLATE_CONTEXT_TAIL), i);
+    const prompt = buildTranslationPrompt(batch, chunkContext);
     let lastError: unknown;
     let succeeded = false;
 

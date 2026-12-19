@@ -122,6 +122,9 @@ export function TranslationSyncView({
   const [pasteOpen, setPasteOpen] = useState(false);
   const [pastedRaw, setPastedRaw] = useState("");
   const [previewVideoUrl, setPreviewVideoUrl] = useState<string | null>(null);
+  const [rangeOpen, setRangeOpen] = useState(false);
+  const [rangeStart, setRangeStart] = useState("1");
+  const [rangeEnd, setRangeEnd] = useState("50");
 
   const batches = useMemo(() => {
     const list: Array<{
@@ -199,6 +202,28 @@ export function TranslationSyncView({
     await onPasteAll(pastedRaw);
     setPasteOpen(false);
     setPastedRaw("");
+  };
+
+  // Copy a custom range (e.g. 1–250) in one clipboard write so long movies
+  // don't need repeated 50-part copy cycles. Paste applies every matching
+  // [Part X] regardless of the visible batch.
+  const openRangeModal = () => {
+    setRangeStart("1");
+    setRangeEnd(String(Math.max(1, Math.min(parts.length, 250))));
+    setRangeOpen(true);
+  };
+
+  const handleCopyRange = async () => {
+    if (parts.length === 0) return;
+    const clamp = (v: number) =>
+      Math.max(1, Math.min(parts.length, Math.floor(v)));
+    let s = clamp(Number(rangeStart) || 1);
+    let e = clamp(Number(rangeEnd) || parts.length);
+    if (s > e) [s, e] = [e, s];
+    await onCopyAll(s, e);
+    setRangeOpen(false);
+    setCopiedKey("range");
+    setTimeout(() => setCopiedKey(null), 2500);
   };
 
   const renderedCount = parts.filter((p) => Boolean(p.renderedUrl)).length;
@@ -336,6 +361,21 @@ export function TranslationSyncView({
                 <FileText className="w-3.5 h-3.5" />
               )}
               {copiedKey === "movie-transcript" ? "Copied Transcript" : "Copy all Movie transcript"}
+            </button>
+
+            <button
+              type="button"
+              disabled={parts.length === 0}
+              onClick={openRangeModal}
+              title="Copy any range (e.g. 1–250) in one clipboard copy for Gemini / ChatGPT"
+              className="px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-200 flex items-center gap-1.5 whitespace-nowrap"
+            >
+              {copiedKey === "range" ? (
+                <Check className="w-3.5 h-3.5 text-emerald-400" />
+              ) : (
+                <Copy className="w-3.5 h-3.5" />
+              )}
+              {copiedKey === "range" ? "Copied Range" : "Copy Range…"}
             </button>
 
             {activeProcess === "translate" ? (
@@ -986,6 +1026,7 @@ export function TranslationSyncView({
             </div>
             <p className="text-xs text-slate-400">
               Paste the formatted response containing <code className="font-mono text-slate-300">[Part X • 00:00 - 00:00]</code> headers separated by <code className="font-mono text-slate-300">----------------------------------------</code>.
+              {" "}Paste everything you copied — every matching part is applied, even outside the current batch.
             </p>
             <textarea
               rows={10}
@@ -1008,6 +1049,73 @@ export function TranslationSyncView({
                 className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white"
               >
                 Apply Translations
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Copy Custom Range Modal (e.g. 1–250 in one copy) */}
+      {rangeOpen && (
+        <div className="fixed inset-0 bg-black/75 flex items-center justify-center p-4 z-50">
+          <div className="bg-[#111724] border border-slate-700 rounded-xl max-w-md w-full p-5 space-y-4 shadow-2xl">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-slate-100">
+                Copy Range for Gemini / ChatGPT
+              </h3>
+              <button
+                type="button"
+                onClick={() => setRangeOpen(false)}
+                className="text-xs text-slate-400 hover:text-slate-200"
+              >
+                Close
+              </button>
+            </div>
+            <p className="text-xs text-slate-400">
+              Copies Parts <span className="font-mono text-slate-300">start–end</span> in one clipboard copy (plus 10 preceding lines of story context so the translator gets pronouns right). Paste into Gemini, then come back and tap ‘Paste All’.
+            </p>
+            <div className="flex items-center gap-3">
+              <label className="text-xs text-slate-400 flex-1">
+                Start Part
+                <input
+                  type="number"
+                  min={1}
+                  max={parts.length}
+                  value={rangeStart}
+                  onChange={(e) => setRangeStart(e.target.value)}
+                  className="mt-1 w-full bg-[#0B0F17] border border-slate-800 focus:border-indigo-500 rounded-lg px-3 py-2 text-sm text-slate-100 font-mono outline-none"
+                />
+              </label>
+              <label className="text-xs text-slate-400 flex-1">
+                End Part
+                <input
+                  type="number"
+                  min={1}
+                  max={parts.length}
+                  value={rangeEnd}
+                  onChange={(e) => setRangeEnd(e.target.value)}
+                  className="mt-1 w-full bg-[#0B0F17] border border-slate-800 focus:border-indigo-500 rounded-lg px-3 py-2 text-sm text-slate-100 font-mono outline-none"
+                />
+              </label>
+            </div>
+            <div className="text-[11px] text-slate-500 font-mono tabular-nums">
+              Parts {rangeStart || "?"}–{rangeEnd || "?"} of {parts.length}
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setRangeOpen(false)}
+                className="px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleCopyRange}
+                className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white flex items-center gap-1.5"
+              >
+                <Copy className="w-3.5 h-3.5" />
+                Copy Range
               </button>
             </div>
           </div>

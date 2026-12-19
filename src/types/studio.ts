@@ -77,7 +77,7 @@ export const DEFAULT_SETTINGS: StudioSettings = {
   logoBlurW: 28,
   logoBlurH: 8,
   logoBlurStrength: 60,
-  voice: "my-MM-ThihaNeural",
+  voice: "it-IT-GiuseppeMultilingualNeural",
   speechSpeed: 1.0,
   enableSubtitles: true,
   subOverBlur: true,

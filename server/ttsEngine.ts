@@ -188,7 +188,7 @@ export async function generateTtsAudio(
   fs.mkdirSync(outDir, { recursive: true });
 
   const resolvedVoice = voiceId.startsWith("gemini-")
-    ? "my-MM-ThihaNeural"
+    ? "it-IT-GiuseppeMultilingualNeural"
     : voiceId;
 
   const ratePct = Math.round((speedRate - 1) * 100);

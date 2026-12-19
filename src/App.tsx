@@ -492,20 +492,32 @@ export default function App() {
     setErrorMessage("");
     cancelBatchRef.current = false;
     setActiveProcess("translate");
-    setBusyMessage("Translating all dialogue turns into natural spoken Myanmar...");
     try {
-      const res = await runCancellableFetch(
-        `/api/translate-gemini/${job.jobId}`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-        },
-        300000,
-        "Auto-translation"
-      );
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Translation failed");
-      setParts(data.parts || []);
+      // Translate in 50-part batches (same size as the batch tabs) so the
+      // user sees progress per batch and each Gemini call stays coherent.
+      const CHUNK = 50;
+      const snapshot = [...parts];
+      for (let i = 0; i < snapshot.length; i += CHUNK) {
+        if (cancelBatchRef.current) break;
+        const slice = snapshot.slice(i, i + CHUNK);
+        const partIds = slice.map((p) => p.id);
+        setBusyMessage(
+          `Translating dialogue parts ${slice[0].id}–${slice[slice.length - 1].id} of ${snapshot.length} into natural spoken Myanmar...`
+        );
+        const res = await runCancellableFetch(
+          `/api/translate-gemini/${job.jobId}`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ partIds }),
+          },
+          300000,
+          "Auto-translation"
+        );
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || "Translation failed");
+        if (Array.isArray(data.parts)) setParts(data.parts);
+      }
     } catch (err) {
       if (!(err instanceof Error && err.name === "UserCancelledError")) {
         setErrorMessage(err instanceof Error ? err.message : "Translation failed");
