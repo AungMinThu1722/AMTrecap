@@ -493,9 +493,10 @@ export default function App() {
     cancelBatchRef.current = false;
     setActiveProcess("translate");
     try {
-      // Translate in 50-part batches (same size as the batch tabs) so the
-      // user sees progress per batch and each Gemini call stays coherent.
-      const CHUNK = 50;
+      // Translate in 150-part batches: fewer Gemini calls (lower rate-limit
+      // pressure) and more story context per call (fewer pronoun mistakes).
+      // Progress is still shown per batch.
+      const CHUNK = 150;
       const snapshot = [...parts];
       for (let i = 0; i < snapshot.length; i += CHUNK) {
         if (cancelBatchRef.current) break;
@@ -511,7 +512,7 @@ export default function App() {
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ partIds }),
           },
-          300000,
+          900000,
           "Auto-translation"
         );
         const data = await res.json();

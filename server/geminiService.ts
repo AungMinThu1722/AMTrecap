@@ -370,7 +370,7 @@ export async function translatePartsWithGemini(
   );
   const sourceList = spokenParts.length > 0 ? spokenParts : parts;
 
-  const chunkSize = 50;
+  const chunkSize = 150;
   const allParsed: Record<number, string> = {};
   const rawChunks: string[] = [];
 
@@ -395,7 +395,7 @@ export async function translatePartsWithGemini(
               model,
               contents: prompt,
             }),
-            45000,
+            120000,
             model
           );
 

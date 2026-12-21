@@ -31,6 +31,19 @@ function ensureEven(n: number): number {
 }
 
 /**
+ * boxblur string for a box of w×h: the radius is capped by the plane size
+ * (r < min(w,h)/2) and chroma planes are half-size, so a single large radius
+ * is rejected by ffmpeg ("Invalid chroma_param radius value 17, must be
+ * >= 0 and < 15"). Clamp per plane and always spell out the chroma radius.
+ */
+function boxBlurArgs(w: number, h: number, strength: number, power = 2): string {
+  const short = Math.max(2, Math.min(w, h));
+  const luma = Math.max(1, Math.min(Math.round(strength), Math.floor(short / 2) - 1));
+  const chroma = Math.max(1, Math.min(luma, Math.floor(short / 4) - 1));
+  return `boxblur=${luma}:${power}:${chroma}:${power}`;
+}
+
+/**
  * Final output canvas for the current settings (aspect ratio + resolution).
  * Shared with server-side subtitle sizing: fonts MUST be computed against this
  * size, not the source size, or renders that upscale (e.g. 478→720 on 9:16)
@@ -646,7 +659,7 @@ export async function renderDubbedClip(
       const strength = Math.max(4, Math.min(28, Math.round(settings.blurStrength / 3.5)));
       filterParts.push(`[${currentLabel}]split[main_v][blur_src]`);
       filterParts.push(
-        `[blur_src]crop=${bw}:${bh}:${bx}:${by},boxblur=${strength}:2[blurred]`
+        `[blur_src]crop=${bw}:${bh}:${bx}:${by},${boxBlurArgs(bw, bh, strength)}[blurred]`
       );
       filterParts.push(`[main_v][blurred]overlay=${bx}:${by}[after_blur]`);
       currentLabel = "after_blur";
@@ -663,7 +676,7 @@ export async function renderDubbedClip(
 
     filterParts.push(`[${currentLabel}]split[main_v2][lblur_src]`);
     filterParts.push(
-      `[lblur_src]crop=${lbw}:${lbh}:${lbx}:${lby},boxblur=${lStrength}:2[lblurred]`
+      `[lblur_src]crop=${lbw}:${lbh}:${lbx}:${lby},${boxBlurArgs(lbw, lbh, lStrength)}[lblurred]`
     );
     filterParts.push(`[main_v2][lblurred]overlay=${lbx}:${lby}[after_lblur]`);
     currentLabel = "after_lblur";
